@@ -140,7 +140,27 @@ README):
 | XEX2 magic check | NOT REACHED | No XEX. |
 | On-console tests | NOT TESTED | No Xbox here. |
 
-## 6. Next steps for Josh
+## 6. Branch and PR status
+
+Branch `windows/plugin-preview` is committed locally and ready. Push to
+`https://github.com/kidseib/omni360.git` was denied: `remote: Permission to
+kidseib/omni360.git denied to ErrorSeib.` (`HTTP 403`). `gh api repos/kidseib/omni360`
+reports the authenticated account `ErrorSeib` has `pull=true`, `push=false`,
+`admin=false`; `ErrorSeib/omni360` does not exist. No PR could be opened.
+
+To finish: grant `ErrorSeib` write access to `kidseib/omni360` (or authenticate as
+`kidseib`), then run from `C:\work\omni360`:
+
+```sh
+git push -u origin windows/plugin-preview
+gh pr create --repo kidseib/omni360 --base experimental/plugin-sdk \
+  --head windows/plugin-preview --title "Windows pass 1: plugin preview fixes and handoff" \
+  --body-file <path-to-PULL-REQUEST.md>
+```
+
+Never push to `master`.
+
+## 7. Next steps for Josh
 
 1. Install authorized Visual Studio 2010 (with C++) and the licensed Xbox 360 XDK, then run
    `powershell -ExecutionPolicy Bypass -File tools\build_plugin_preview.ps1` on a clean
