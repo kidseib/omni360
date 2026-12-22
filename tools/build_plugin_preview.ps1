@@ -202,6 +202,8 @@ try {
         '/p:Configuration=Release',
         '/p:Platform=Xbox 360',
         "/p:VCTargetsPath=$vcRoot",
+        "/p:XDKInstallDir=$xdkRoot",
+        '/p:UseEnv=true',
         '/p:PostBuildEventUseInBuild=false',
         '/p:RunPostBuildEvent=Never',
         '/v:minimal',
