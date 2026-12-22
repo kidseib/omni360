@@ -8,8 +8,10 @@ import socket
 import struct
 import tempfile
 import unittest
+import OmniNetISO
 from OmniNetISO import ROOT, git_blob_hash, lan_address, valid_tile_name, sync_tiles
 from OmniNetISO import prepare_dependencies, select_tiles, restricted_server
+from unittest import mock
 
 class FakeFTP:
     def __init__(self):
@@ -48,6 +50,15 @@ class BridgeTests(unittest.TestCase):
         for address in ("8.8.8.8", "127.0.0.1", "0.0.0.0", "::1"):
             with self.assertRaises(ValueError):
                 lan_address(address)
+    def test_settings_never_store_password(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            with mock.patch.object(OmniNetISO, "settings_path", return_value=path):
+                OmniNetISO.save_settings("D:\\Games", "192.168.1.42", "xboxftp", True)
+                loaded = OmniNetISO.load_settings()
+            self.assertEqual(loaded, {"folder": "D:\\Games", "console": "192.168.1.42",
+                                      "user": "xboxftp", "sync": True})
+            self.assertNotIn("password", path.read_text(encoding="utf-8").lower())
     def test_safe_names(self):
         self.assertTrue(valid_tile_name("Example (Disc 2)"))
         for name in ("../Game", "a/b", "a\\b", ".", "..", "", "a\nb", "a.", "a*"):

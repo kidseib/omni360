@@ -16,6 +16,7 @@ inline DiagnosticResult CheckSdk()
         strcmp(path, "Hdd1:\\Games\\Example\\default.xex") == 0 &&
         !ChildFile("Hdd1:\\Games\\..", "default.xex", path, sizeof(path)) &&
         !ChildFile("Hdd1:\\Games\\Example", "..\\default.xex", path, sizeof(path)) &&
+        !IsLocalFolder("Hdd1:\\Games\\..\\Example") &&
         !IsLocalFolder("Dvd:\\Example");
     DiagnosticResult result = {passed, passed ?
         "PASS: SDK callback and five path safety checks passed. No console files changed." :

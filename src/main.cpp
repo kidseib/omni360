@@ -4238,7 +4238,9 @@ static void RunBuiltInPluginTest(int index)
     const OmniPlugins::PluginDescriptor &d = OmniPlugins::BuiltInPlugins()[index];
     const OmniPlugins::DiagnosticResult result =
         OmniPlugins::RunDiagnostic(d, g_pluginSettings.enabled[index]);
-    dprintf("[plugins] %s diagnostic: %s\n", d.id, result.passed ? "PASS" : "FAIL");
+    dprintf("[plugins] %s diagnostic: %s - %s\n", d.id, result.passed ? "PASS" : "FAIL",
+            result.message ? result.message : "(no message)");
+    LogFlush();
     ShowMessageUI(d.name, result.message, NULL);
 }
 

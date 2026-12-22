@@ -364,12 +364,24 @@ def gui():
     def start():
         if busy[0] or server[0]:
             return
-        if not folder.get().strip() or not console.get().strip():
+        raw_folder = folder.get().strip()
+        raw_console = console.get().strip()
+        if not raw_folder or not raw_console:
             status.set("Enter the game folder and Xbox IP.")
             return
-        args = ([folder.get()], console.get(), user.get(), password.get(), default_cache())
         try:
-            save_settings(folder.get(), console.get(), user.get(), sync.get())
+            if not Path(raw_folder).expanduser().is_dir():
+                raise ValueError("Game folder not found: " + raw_folder)
+            checked_console = lan_address(raw_console)
+        except ValueError as exc:
+            status.set(str(exc))
+            log(str(exc))
+            return
+        folder.set(raw_folder)
+        console.set(checked_console)
+        args = ([raw_folder], checked_console, user.get(), password.get(), default_cache())
+        try:
+            save_settings(raw_folder, checked_console, user.get(), sync.get())
         except OSError as exc:
             log("Could not save non-secret preferences: " + str(exc))
         busy[0] = True
