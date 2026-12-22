@@ -31,6 +31,7 @@ const char *PluginLaunchBlockReasonForPath(const char *file);
 // identity and a short loopback connection test to port 4323.
 void ConfigureNetIsoProbe(const char *host);
 bool IsPluginNetworkGame(const InstalledGame &game);
+bool IsPluginNetworkFolder(const char *folder);
 const char *PluginNetworkName(const InstalledGame &game);
 bool PluginGameOffline(const InstalledGame &game);
 

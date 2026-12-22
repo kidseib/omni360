@@ -59,6 +59,12 @@ inline void LoadPluginSettings(PluginState &state, ReadPluginSetting read)
     const PluginDescriptor *d = BuiltInPlugins();
     for (int i = 0; i < BuiltinPluginCount; ++i)
     {
+        // An invalid descriptor never reads settings or becomes enabled.
+        if (!ValidDescriptor(d[i]))
+        {
+            state.enabled[i] = false;
+            continue;
+        }
         char value[32];
         value[0] = '\0';
         if (read) read(d[i].settingKey, value, sizeof(value));

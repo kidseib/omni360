@@ -214,42 +214,100 @@ void ConfigureLaunchPlugins(const OmniPlugins::PluginState &state)
 // The NetISO PC server's private address, from settings.txt's "netiso-pc: ".
 // Empty means unknown: the tile is treated as online and the launcher's own
 // "PC not reachable" message handles it after launch.
+//
+// The check runs on its own low-priority worker thread. The UI and the launch
+// path only read the last cached answer, so a slow, bad or non-responding
+// address can never hold a frame or delay a launch.
 #define NETISO_PROBE_PORT 4323
 #define NETISO_PROBE_WAIT_MS 250
-#define NETISO_PROBE_CACHE_MS 2000
+#define NETISO_PROBE_INTERVAL_MS 3000
 #ifndef XBOX_SO_BYPASS_SECURITY
 #define XBOX_SO_BYPASS_SECURITY 0x5801
 #endif
 static char g_netIsoHost[64];
-static unsigned long g_netIsoProbeTick = 0;
-static bool g_netIsoProbeOpen = true;
+static CRITICAL_SECTION g_netIsoProbeLock;
+static bool g_netIsoProbeLockReady = false;
+static HANDLE g_netIsoProbeEvent = NULL;
+static HANDLE g_netIsoProbeThread = NULL;
+static volatile LONG g_netIsoProbeOpen = 1; // 1 = online/unknown, 0 = offline
+
+static int ProbeTcpPort(const char *host, int port);
+
+static DWORD WINAPI NetIsoProbeWorker(LPVOID)
+{
+    for (;;)
+    {
+        char host[sizeof(g_netIsoHost)];
+        EnterCriticalSection(&g_netIsoProbeLock);
+        memcpy(host, g_netIsoHost, sizeof(host));
+        host[sizeof(host) - 1] = '\0';
+        LeaveCriticalSection(&g_netIsoProbeLock);
+        if (host[0] != '\0')
+        {
+            const int state = ProbeTcpPort(host, NETISO_PROBE_PORT);
+            // -1 means the socket layer is not ready yet: keep the last
+            // answer instead of reporting a false offline state.
+            if (state >= 0)
+                InterlockedExchange(&g_netIsoProbeOpen, state);
+        }
+        else
+            InterlockedExchange(&g_netIsoProbeOpen, 1);
+        WaitForSingleObject(g_netIsoProbeEvent, NETISO_PROBE_INTERVAL_MS);
+    }
+    return 0;
+}
+
+static void EnsureNetIsoProbe()
+{
+    if (!g_netIsoProbeLockReady)
+    {
+        InitializeCriticalSection(&g_netIsoProbeLock);
+        g_netIsoProbeLockReady = true;
+    }
+    if (g_netIsoProbeEvent == NULL)
+        g_netIsoProbeEvent = CreateEvent(NULL, FALSE, FALSE, NULL);
+}
 
 void ConfigureNetIsoProbe(const char *host)
 {
-    g_netIsoHost[0] = '\0';
-    g_netIsoProbeTick = 0;
-    g_netIsoProbeOpen = true;
-    if (!host) return;
-    while (*host == ' ')
-        ++host;
-    size_t n = 0;
-    while (host[n] != '\0' && host[n] != ' ' && host[n] != '\r' && host[n] != '\n' &&
-           n < sizeof(g_netIsoHost) - 1)
+    char clean[sizeof(g_netIsoHost)];
+    clean[0] = '\0';
+    if (host)
     {
-        g_netIsoHost[n] = host[n];
-        ++n;
+        while (*host == ' ')
+            ++host;
+        size_t n = 0;
+        while (host[n] != '\0' && host[n] != ' ' && host[n] != '\r' && host[n] != '\n' &&
+               n < sizeof(clean) - 1)
+        {
+            clean[n] = host[n];
+            ++n;
+        }
+        clean[n] = '\0';
     }
-    g_netIsoHost[n] = '\0';
+    EnsureNetIsoProbe();
+    EnterCriticalSection(&g_netIsoProbeLock);
+    memcpy(g_netIsoHost, clean, sizeof(g_netIsoHost));
+    // Unknown again until the worker answers for the new address.
+    InterlockedExchange(&g_netIsoProbeOpen, 1);
+    LeaveCriticalSection(&g_netIsoProbeLock);
+    if (g_netIsoProbeThread == NULL && g_netIsoProbeEvent != NULL)
+        g_netIsoProbeThread = CreateThread(NULL, 64 * 1024, NetIsoProbeWorker, NULL, 0, NULL);
+    if (g_netIsoProbeThread == NULL)
+        dprintf("[plugins] NetISO probe worker could not start; probe stays non-blocking\n");
+    if (g_netIsoProbeEvent != NULL)
+        SetEvent(g_netIsoProbeEvent);
 }
 
-static bool ProbeTcpPort(const char *host, int port)
+// 1 = open, 0 = bad address/closed/timeout, -1 = socket not available yet.
+static int ProbeTcpPort(const char *host, int port)
 {
     const unsigned long address = inet_addr(host);
     if (address == 0 || address == 0xFFFFFFFFUL)
-        return false;
+        return 0;
     SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (s == INVALID_SOCKET)
-        return false;
+        return -1;
     BOOL yes = TRUE;
     setsockopt(s, SOL_SOCKET, XBOX_SO_BYPASS_SECURITY, (PCSTR)&yes, sizeof(yes));
     u_long nonBlocking = 1;
@@ -276,24 +334,17 @@ static bool ProbeTcpPort(const char *host, int port)
         open = ready > 0 && FD_ISSET(s, &writable) && !FD_ISSET(s, &failed);
     }
     closesocket(s);
-    return open;
+    return open ? 1 : 0;
 }
 
-// The host's reachability callback for network providers. Unknown host or
-// other identities report online. The result is cached briefly so a library
-// of many tiles does not probe once per tile.
+// The host's reachability callback for network providers. It only reads the
+// cached answer from the worker thread, so it never waits on the network.
+// Unknown host or other identities report online.
 static bool NetworkReachableProbe(unsigned networkIdentity)
 {
     if (networkIdentity != OmniPlugins::NetworkNetIso)
         return true;
-    if (g_netIsoHost[0] == '\0')
-        return true;
-    const unsigned long now = GetTickCount();
-    if (g_netIsoProbeTick != 0 && now - g_netIsoProbeTick < NETISO_PROBE_CACHE_MS)
-        return g_netIsoProbeOpen;
-    g_netIsoProbeOpen = ProbeTcpPort(g_netIsoHost, NETISO_PROBE_PORT);
-    g_netIsoProbeTick = now != 0 ? now : 1;
-    return g_netIsoProbeOpen;
+    return InterlockedCompareExchange(&g_netIsoProbeOpen, 0, 0) != 0;
 }
 
 static OmniPlugins::Services PluginServices()
@@ -337,6 +388,15 @@ const char *PluginNetworkName(const InstalledGame &game)
 bool IsPluginNetworkGame(const InstalledGame &game)
 {
     return PluginNetworkName(game) != NULL;
+}
+
+bool IsPluginNetworkFolder(const char *folder)
+{
+    if (!folder)
+        return false;
+    const OmniPlugins::Request request = { folder };
+    return OmniPlugins::NetworkManagedFolder(
+        request, OmniPlugins::BuiltInPlugins(), OmniPlugins::BuiltinPluginCount);
 }
 
 bool PluginGameOffline(const InstalledGame &game)

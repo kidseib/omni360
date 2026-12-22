@@ -171,7 +171,10 @@ inline bool NetworkReachable(const Services &services, unsigned networkIdentity)
 
 // Library duplicate handling between a network tile and a local copy of the
 // same release. A local copy always wins; two entries of the same kind are
-// left to the normal duplicate rules.
+// left to the normal duplicate rules. A media ID or disc number of zero is
+// "not known" and can still match the other side: a local folder game with
+// no media ID still replaces a network tile with the same title ID, so the
+// two do not appear as colliding tiles.
 enum CopyPreference
 {
     CopyKeepBoth = 0,
@@ -187,13 +190,19 @@ struct CopySlot
     bool network;
 };
 
+inline bool SameOrUnknown(unsigned long a, unsigned long b)
+{
+    return a == 0 || b == 0 || a == b;
+}
+
 inline CopyPreference PreferLocalNetworkCopy(const CopySlot &listed, const CopySlot &candidate)
 {
     if (listed.titleId == 0 || candidate.titleId == 0 || listed.titleId != candidate.titleId)
         return CopyKeepBoth;
     if (listed.network == candidate.network)
         return CopyKeepBoth;
-    if (listed.mediaId != candidate.mediaId || listed.discNumber != candidate.discNumber)
+    if (!SameOrUnknown(listed.mediaId, candidate.mediaId) ||
+        !SameOrUnknown(listed.discNumber, candidate.discNumber))
         return CopyKeepBoth;
     return listed.network ? CopyReplaceListedWithCandidate : CopyKeepListed;
 }

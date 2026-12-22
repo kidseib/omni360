@@ -388,6 +388,22 @@ static bool SettingsGets(char *line, int size, SettingsIn *in)
     return true;
 }
 
+// One whole logical line of the settings copy, exactly as stored (including
+// CR, NUL bytes and very long lines). SettingsGets keeps fgets's fixed-size
+// split for the reading helpers; rewrites use this so unknown or malformed
+// lines are never split, shortened or lost.
+static bool SettingsGetsWholeLine(std::string &line, SettingsIn *in)
+{
+    line.clear();
+    if (in == NULL || in->at >= in->text.size())
+        return false;
+    const size_t start = in->at;
+    const size_t nl = in->text.find('\n', start);
+    in->at = (nl == std::string::npos) ? in->text.size() : nl + 1;
+    line.assign(in->text, start, in->at - start);
+    return true;
+}
+
 // Returns whether settings.txt actually had the key - the caller can then
 // tell a value someone set from the default it would have got anyway.
 static bool GetSettingsPath(const char *key, const char *defaultValue, char *outPath, size_t outPathSize)
@@ -4178,12 +4194,15 @@ static bool SetSettingsValue(const char *key, const char *value)
     SettingsIn *in = OpenSettings(inCopy) ? &inCopy : NULL;
     if (in != NULL)
     {
-        char line[512];
-        while (SettingsGets(line, sizeof(line), in) != NULL)
+        std::string line;
+        while (SettingsGetsWholeLine(line, in))
         {
-            // Same matching rule as GetSettingsPath, so the line replaced here
-            // is the line that would have been read.
-            if (!replaced && line[0] != '#' && strncmp(line, key, keyLen) == 0)
+            // Same key prefix rule as GetSettingsPath, on the whole line so a
+            // long line is replaced or kept intact. Every other line (comments,
+            // unknown keys, malformed text) is kept byte for byte.
+            const bool isKey = !line.empty() && line[0] != '#' &&
+                               line.size() >= keyLen && line.compare(0, keyLen, key) == 0;
+            if (!replaced && isKey)
             {
                 contents += key;
                 contents += value;
@@ -4372,10 +4391,12 @@ static bool WriteSettingsLines(const char *key, const char *const *values, int c
     SettingsIn *in = OpenSettings(inCopy) ? &inCopy : NULL;
     if (in != NULL)
     {
-        char line[512];
-        while (SettingsGets(line, sizeof(line), in) != NULL)
+        std::string line;
+        while (SettingsGetsWholeLine(line, in))
         {
-            if (line[0] != '#' && strncmp(line, key, keyLen) == 0)
+            const bool isKey = !line.empty() && line[0] != '#' &&
+                               line.size() >= keyLen && line.compare(0, keyLen, key) == 0;
+            if (isKey)
             {
                 if (!placed)
                     contents += paths;
@@ -7272,14 +7293,17 @@ static int MergeNewGames(Library &lib, int from, int found)
         bool gone = false;
         // Without a title ID, or a 360 executable without a media ID - homebrew,
         // mostly - there's nothing to tell one from another by: each is its
-        // own. Issue #38.
-        const bool noIds = game.titleId == 0 || (game.folder && game.mediaId == 0 &&
-                                                 game.contentType != GOD_CONTENT_XBOX_ORIGINAL);
+        // own. Issue #38. A no-title-ID entry never merges. A no-media-ID
+        // folder game still takes part in the local-vs-network rule below,
+        // where the shared title ID is enough to prefer the local copy.
+        const bool noTitle = game.titleId == 0;
+        const bool noIds = noTitle || (game.folder && game.mediaId == 0 &&
+                                       game.contentType != GOD_CONTENT_XBOX_ORIGINAL);
         // An extracted game left in a content folder is a mod installed
         // beside its original (Rock Band 3 Deluxe, issue #46), not a copy.
         const bool contentFolderGame = game.folder && InContentTypeFolder(game.packagePath);
         const bool gameNetwork = IsPluginNetworkGame(game);
-        for (int j = 0; j < kept && !gone && !noIds && !contentFolderGame; ++j)
+        for (int j = 0; j < kept && !gone && !noTitle && !contentFolderGame; ++j)
         {
             InstalledGame &listed = lib.games[j];
             if (listed.titleId != game.titleId || (listed.folder && InContentTypeFolder(listed.packagePath)))
@@ -7288,8 +7312,9 @@ static int MergeNewGames(Library &lib, int from, int found)
             unsigned long mediaId = 0;
             if (!gone && listedNetwork != gameNetwork)
             {
-                // Same release kept both as a network tile and locally: the
-                // local copy wins, whichever folder the scan found first.
+                // Same release (or same title ID with an unknown media/disc
+                // ID) kept both as a network tile and locally: the local copy
+                // wins, whichever folder the scan found first.
                 OmniPlugins::CopySlot a = { listed.titleId, listed.mediaId, listed.discNumber, listedNetwork };
                 OmniPlugins::CopySlot b = { game.titleId, game.mediaId, game.discNumber, gameNetwork };
                 const OmniPlugins::CopyPreference preference = OmniPlugins::PreferLocalNetworkCopy(a, b);
@@ -7308,6 +7333,8 @@ static int MergeNewGames(Library &lib, int from, int found)
                     gone = true;
                 }
             }
+            if (noIds)
+                continue; // no further duplicate rules without a media/disc ID
             if (!gone && IsSetDisc(listed) && IsSetDisc(game))
             {
                 if (!GameHasDisc(listed, game.discNumber, &mediaId))
@@ -17242,9 +17269,16 @@ static unsigned long StorageKeyFor(const InstalledGame &game)
 static void FillStorageRequest(const Library &lib, const char *gamesPath, StorageScanRequest &request)
 {
     memset(&request, 0, sizeof(request));
-    _snprintf(request.roots[request.rootCount++], sizeof(request.roots[0]), "%s", gamesPath);
+    // A network folder is never a local storage root: do not walk or delete
+    // under it, even when it is also set as a games folder.
+    if (!IsPluginNetworkFolder(gamesPath))
+        _snprintf(request.roots[request.rootCount++], sizeof(request.roots[0]), "%s", gamesPath);
     for (int p = 0; p < g_moreGamesPathCount && request.rootCount < STORAGE_MAX_ROOTS; ++p)
+    {
+        if (IsPluginNetworkFolder(g_moreGamesPaths[p]))
+            continue;
         _snprintf(request.roots[request.rootCount++], sizeof(request.roots[0]), "%s", g_moreGamesPaths[p]);
+    }
     // Packages the library found deeper than a folder's top - Games on Demand
     // under named folders (issue #20) - are walked from the folder holding
     // their title ID folder, or Storage counts them as Other (issue #94).
