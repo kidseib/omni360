@@ -19,7 +19,7 @@ import sys
 import threading
 import urllib.request
 
-VERSION = "0.2.0-preview"
+VERSION = "0.3.0-preview"
 REVISION = "5b841810c6694a5e1c0a1e50f775198269fd6766"
 UPSTREAM = "https://raw.githubusercontent.com/HB-Agadir/NetISO-Manager/" + REVISION + "/app/"
 DEPENDENCIES = {
@@ -357,6 +357,76 @@ def start_bridge(roots, console, user, password, cache, log, sync=True, source=N
     log("In Omni360 add Hdd1:\\NetISO to library folders and rescan.")
     return server
 
+def self_test(source=None, log=print):
+    """Loopback check: start the server, mount/read a synthetic disc, stop."""
+    import struct
+    import tempfile
+    log("PC self-test: starting a loopback NetISO server (no Xbox needed).")
+    try:
+        iso, net, stub = prepare_dependencies(source or default_cache(), log, allow_download=not source)
+    except ValueError as exc:
+        raise BridgeError("The NetISO Manager files are wrong or missing; check Internet access or clear the OmniNetISO cache folder and try again.") from exc
+    except OSError as exc:
+        raise BridgeError("The bridge could not download the NetISO Manager files; check this PC has Internet access and try again.") from exc
+    with tempfile.TemporaryDirectory() as directory:
+        game = Path(directory) / "Synthetic Demo"
+        game.mkdir()
+        # Synthetic XEX metadata only, never a real executable or game.
+        xex = bytearray(64)
+        xex[:4] = b"XEX2"
+        struct.pack_into(">III", xex, 0x14, 1, iso.XEX_EXECUTION_INFO, 0x20)
+        struct.pack_into(">IIIIBBBB", xex, 0x20, 0x12345678, 0, 0, 0x1234ABCD, 0, 0, 1, 1)
+        (game / "default.xex").write_bytes(xex)
+        (game / "data.bin").write_bytes(b"synthetic data " * 300)
+        tiles = select_tiles(iso, [directory], log)
+        if len(tiles) != 1:
+            raise BridgeError("The PC self-test could not find its own synthetic game.")
+        tile = tiles[0]
+        files = iso.tile_files(stub, tile, "PC not reachable", 0)
+        if files["default.xex"][:4] != b"XEX2":
+            raise BridgeError("The PC self-test could not stamp its synthetic launcher.")
+        server = restricted_server(net, "127.0.0.1", "127.0.0.1", log)
+        server.port = 0
+        server.set_tiles(tiles)
+        server.start()
+        try:
+            port = server._listener.getsockname()[1]
+            with socket.create_connection(("127.0.0.1", port), timeout=3) as client:
+                def exact(size):
+                    return net._recv_exact(client, size)
+                def command(code, index=0, offset=0, length=0, payload=b""):
+                    client.sendall(net.HEADER.pack(net.MAGIC, code, index, offset, length) + payload)
+                command(net.CMD_PING)
+                if exact(8) != b"ISVRokOK":
+                    raise BridgeError("The PC self-test server did not answer its ping.")
+                command(net.CMD_GET_NAME, length=64)
+                if exact(64).rstrip(b"\x00").decode() != tile.name:
+                    raise BridgeError("The PC self-test server returned the wrong tile name.")
+                mount = ("\\" + tile.name + "\\Mount").encode()
+                command(net.CMD_MOUNT, length=len(mount), payload=mount)
+                if struct.unpack(">I", exact(4))[0] != 1:
+                    raise BridgeError("The PC self-test server refused its synthetic mount.")
+                command(net.CMD_GET_SIZE)
+                sectors, sector_size = struct.unpack(">II", exact(8))
+                if sectors <= 0 or sector_size != 2048:
+                    raise BridgeError("The PC self-test server reported a bad disc size.")
+                command(net.CMD_READ, offset=32 * 2048, length=2048)
+                got = exact(2048)
+                disc = tile.game().open()
+                try:
+                    expected = disc.read(32 * 2048, 2048)
+                finally:
+                    disc.close()
+                if got != expected:
+                    raise BridgeError("The PC self-test disc read did not match its synthetic data.")
+        except OSError as exc:
+            raise BridgeError("The PC self-test could not connect to its own loopback server.") from exc
+        finally:
+            server.stop()
+    message = "PASS: loopback server started, accepted a synthetic client, mounted and read the disc, then stopped. No Xbox was used."
+    log(message)
+    return message
+
 def default_cache():
     return Path(os.environ.get("LOCALAPPDATA", str(Path.home() / ".cache"))) / "OmniNetISO" / REVISION
 
@@ -621,8 +691,16 @@ def main():
     parser.add_argument("--console", help="private LAN IPv4 address of your Xbox")
     parser.add_argument("--ftp-user", default=DEFAULT_FTP_USER)
     parser.add_argument("--serve-only", action="store_true", help="do not sync existing tiles")
+    parser.add_argument("--self-test", action="store_true", help="test the server on loopback with no Xbox and exit")
     parser.add_argument("--netiso-source", help="app folder of the pinned upstream source (optional offline mode)")
     args = parser.parse_args()
+    if args.self_test:
+        try:
+            self_test(args.netiso_source, print)
+        except (BridgeError, ValueError, RuntimeError) as exc:
+            print("FAIL: PC self-test failed: " + str(exc))
+            sys.exit(1)
+        return
     if not args.root and not args.console:
         gui()
         return

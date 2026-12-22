@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Omni360 fork: source-level launch provider contract, v1.
+// Omni360 fork: source-level launch provider contract, v2.
 // This is NOT a native XEX ABI. Providers are compiled into the dashboard.
 // The host owns all file launching; providers cannot supply executable paths.
 #ifndef OMNI_PLUGIN_LAUNCH_PROVIDER_H
@@ -10,7 +10,18 @@
 
 namespace OmniPlugins
 {
-enum { LaunchProviderVersion = 1, PathCapacity = 600 };
+enum { LaunchProviderVersion = 2, PathCapacity = 600 };
+
+// Explicit provider identity. Local plugins use NetworkNone; a network
+// provider names what kind of remote catalog it manages so the host can show
+// offline state, keep its tiles out of local storage accounting and reject a
+// descriptor/provider mismatch.
+enum NetworkIdentity
+{
+    NetworkNone = 0,
+    NetworkNetIso,
+    NetworkIdentityCount
+};
 
 enum Action
 {
@@ -27,6 +38,9 @@ struct Request
 struct Services
 {
     bool (*isFile)(const char *path);
+    // Optional reachability check for network providers. NULL means unknown:
+    // the host has no address to probe yet, so the tile is treated as online.
+    bool (*networkReachable)(unsigned networkIdentity);
 };
 
 struct Decision
@@ -43,6 +57,7 @@ struct LaunchProvider
     size_t size;
     const char *id; // unique, static, e.g. netiso
     Prepare prepare;
+    unsigned networkIdentity; // NetworkIdentity; must match the descriptor
 };
 
 struct LaunchPlan
@@ -51,6 +66,8 @@ struct LaunchPlan
     const char *provider;
     const char *reason;
     char executable[PathCapacity];
+    unsigned networkIdentity; // NetworkIdentity of the claiming provider
+    bool offline;             // true only for a BlockLaunch caused by offline state
 };
 
 inline Decision Decide(unsigned action, const char *reason)
@@ -74,6 +91,11 @@ inline bool StartsWithNoCase(const char *s, const char *prefix)
             return false;
     }
     return true;
+}
+
+inline bool ValidNetworkIdentity(unsigned identity)
+{
+    return identity < NetworkIdentityCount;
 }
 
 // Only the console-owned local drives understood by Launch.cpp are allowed.
@@ -148,7 +170,7 @@ inline LaunchPlan ResolveLaunch(const Request &request, const Services &services
     {
         const LaunchProvider &p = providers[i];
         if (p.version != LaunchProviderVersion || p.size != sizeof(LaunchProvider) ||
-            !p.id || !*p.id || !p.prepare)
+            !p.id || !*p.id || !p.prepare || !ValidNetworkIdentity(p.networkIdentity))
             continue;
         const Decision decision = p.prepare(request, services);
         if (decision.action == NotHandled)
@@ -163,6 +185,8 @@ inline LaunchPlan ResolveLaunch(const Request &request, const Services &services
         plan.provider = p.id;
         plan.reason = decision.reason;
         plan.action = decision.action == LaunchDefaultXex ? LaunchDefaultXex : BlockLaunch;
+        plan.networkIdentity = p.networkIdentity;
+        plan.offline = false;
     }
     if (plan.action == LaunchDefaultXex &&
         (!ChildFile(request.folder, "default.xex", plan.executable, sizeof(plan.executable)) ||

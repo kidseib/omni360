@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Source-level extension SDK v1: metadata, enable policy, launch and diagnostics.
-// Descriptors and callbacks are compiled-in trusted code, not a loadable XEX ABI.
+// Source-level extension SDK v2: metadata, enable policy, network identity,
+// launch and diagnostics. Descriptors and callbacks are compiled-in trusted
+// code, not a loadable XEX ABI.
 #ifndef OMNI_PLUGIN_HOST_H
 #define OMNI_PLUGIN_HOST_H
 #include "LaunchProvider.h"
 
 namespace OmniPlugins
 {
-enum { PluginSdkVersion = 1 };
+enum { PluginSdkVersion = 2 };
 
 typedef bool (*ClaimsFolder)(const Request &);
 typedef LaunchProvider (*ProviderFactory)();
@@ -31,13 +32,20 @@ struct PluginDescriptor
     ClaimsFolder claims;
     ProviderFactory launchProvider;
     DiagnosticAction diagnostic;
+    unsigned networkIdentity; // NetworkIdentity: NetworkNone for local plugins
+    const char *networkName;  // static display name, required for network plugins
 };
 
 inline bool ValidDescriptor(const PluginDescriptor &d)
 {
-    return d.version == PluginSdkVersion && d.size == sizeof(PluginDescriptor) &&
-           d.id && *d.id && d.name && *d.name && d.settingKey && *d.settingKey &&
-           ((d.claims && d.launchProvider) || (!d.claims && !d.launchProvider)) &&
+    if (!(d.version == PluginSdkVersion && d.size == sizeof(PluginDescriptor) &&
+          d.id && *d.id && d.name && *d.name && d.settingKey && *d.settingKey &&
+          ValidNetworkIdentity(d.networkIdentity) &&
+          (d.networkIdentity == NetworkNone || (d.networkName && *d.networkName))))
+        return false;
+    if (d.networkIdentity != NetworkNone && (!d.claims || !d.launchProvider))
+        return false;
+    return ((d.claims && d.launchProvider) || (!d.claims && !d.launchProvider)) &&
            (d.launchProvider || d.diagnostic);
 }
 
@@ -65,9 +73,25 @@ inline LaunchPlan BlockedPlan(const char *provider, const char *reason)
     return p;
 }
 
+inline LaunchPlan OfflinePlan(const char *provider, const char *reason)
+{
+    LaunchPlan p = BlockedPlan(provider, reason);
+    p.offline = true;
+    return p;
+}
+
+inline LaunchPlan WithNetworkIdentity(LaunchPlan plan, const PluginDescriptor &d)
+{
+    plan.networkIdentity = d.networkIdentity;
+    return plan;
+}
+
 // Disabled providers still reserve their own folders: otherwise a normal
 // executable fallback would silently run the very plugin that was disabled.
-// No provider prepare callback is invoked for a disabled plugin.
+// No provider prepare callback is invoked for a disabled plugin, and no
+// network probe is made for it. A reachable network check runs before the
+// provider touches local tile files; when offline, the launch is blocked with
+// a clear message and offline=true, and nothing is launched.
 inline LaunchPlan ResolveManagedLaunch(const Request &request, const Services &services,
                                       const PluginDescriptor *plugins, const bool *enabled, size_t count)
 {
@@ -84,15 +108,21 @@ inline LaunchPlan ResolveManagedLaunch(const Request &request, const Services &s
     if (selected == count) return EmptyPlan();
     const PluginDescriptor &d = plugins[selected];
     if (!enabled[selected])
-        return BlockedPlan(d.id, "Plugin disabled. Enable it in Settings > Plugins.");
+        return WithNetworkIdentity(BlockedPlan(d.id, "Plugin disabled. Enable it in Settings > Plugins."), d);
+    if (d.networkIdentity != NetworkNone && services.networkReachable &&
+        !services.networkReachable(d.networkIdentity))
+        return WithNetworkIdentity(OfflinePlan(d.id,
+            "Network games are offline. Start the PC server and check the PC is on the same home network."), d);
     LaunchProvider p = d.launchProvider();
     if (p.version != LaunchProviderVersion || p.size != sizeof(LaunchProvider) ||
         !p.id || strcmp(p.id, d.id) != 0 || !p.prepare)
-        return BlockedPlan(d.id, "Plugin has an incompatible launch-provider contract.");
+        return WithNetworkIdentity(BlockedPlan(d.id, "Plugin has an incompatible launch-provider contract."), d);
+    if (p.networkIdentity != d.networkIdentity)
+        return WithNetworkIdentity(BlockedPlan(d.id, "Plugin has an incompatible network-provider identity."), d);
     LaunchPlan plan = ResolveLaunch(request, services, &p, 1);
     if (plan.action == NotHandled)
-        return BlockedPlan(d.id, "Plugin did not prepare its claimed folder.");
-    return plan;
+        return WithNetworkIdentity(BlockedPlan(d.id, "Plugin did not prepare its claimed folder."), d);
+    return WithNetworkIdentity(plan, d);
 }
 
 inline bool ManagedFolder(const Request &request, const PluginDescriptor *plugins, size_t count)
@@ -102,6 +132,70 @@ inline bool ManagedFolder(const Request &request, const PluginDescriptor *plugin
         if (ValidDescriptor(plugins[i]) && plugins[i].claims && plugins[i].claims(request))
             return true;
     return false;
+}
+
+// Explicit network-provider identity helpers. These use descriptor metadata
+// only (never file reads), so they are safe in library naming, storage
+// accounting and deletion decisions.
+inline bool IsNetworkPlugin(const PluginDescriptor &d)
+{
+    return ValidDescriptor(d) && d.networkIdentity != NetworkNone;
+}
+
+inline bool NetworkIdentityForFolder(const Request &request, const PluginDescriptor *plugins, size_t count,
+                                     unsigned *identity, const char **name)
+{
+    if (!plugins || !request.folder) return false;
+    for (size_t i = 0; i < count; ++i)
+    {
+        const PluginDescriptor &d = plugins[i];
+        if (!IsNetworkPlugin(d) || !d.claims || !d.claims(request)) continue;
+        if (identity) *identity = d.networkIdentity;
+        if (name) *name = d.networkName;
+        return true;
+    }
+    return false;
+}
+
+inline bool NetworkManagedFolder(const Request &request, const PluginDescriptor *plugins, size_t count)
+{
+    return NetworkIdentityForFolder(request, plugins, count, 0, 0);
+}
+
+inline bool NetworkReachable(const Services &services, unsigned networkIdentity)
+{
+    if (networkIdentity == NetworkNone || !services.networkReachable)
+        return true;
+    return services.networkReachable(networkIdentity);
+}
+
+// Library duplicate handling between a network tile and a local copy of the
+// same release. A local copy always wins; two entries of the same kind are
+// left to the normal duplicate rules.
+enum CopyPreference
+{
+    CopyKeepBoth = 0,
+    CopyKeepListed,
+    CopyReplaceListedWithCandidate
+};
+
+struct CopySlot
+{
+    unsigned long titleId;
+    unsigned long mediaId;
+    unsigned char discNumber;
+    bool network;
+};
+
+inline CopyPreference PreferLocalNetworkCopy(const CopySlot &listed, const CopySlot &candidate)
+{
+    if (listed.titleId == 0 || candidate.titleId == 0 || listed.titleId != candidate.titleId)
+        return CopyKeepBoth;
+    if (listed.network == candidate.network)
+        return CopyKeepBoth;
+    if (listed.mediaId != candidate.mediaId || listed.discNumber != candidate.discNumber)
+        return CopyKeepBoth;
+    return listed.network ? CopyReplaceListedWithCandidate : CopyKeepListed;
 }
 
 inline DiagnosticResult RunDiagnostic(const PluginDescriptor &plugin, bool enabled)

@@ -25,6 +25,15 @@ const char *PluginLaunchBlockReason(const InstalledGame &game);
 // bypass the provider guard for an executable inside a managed folder.
 const char *PluginLaunchBlockReasonForPath(const char *file);
 
+// Network-provider (NetISO) helpers. The PC server's private IPv4 address
+// comes from settings.txt's "netiso-pc: " line; empty means unknown, which is
+// treated as online. Offline is computed from the provider's explicit network
+// identity and a short loopback connection test to port 4323.
+void ConfigureNetIsoProbe(const char *host);
+bool IsPluginNetworkGame(const InstalledGame &game);
+const char *PluginNetworkName(const InstalledGame &game);
+bool PluginGameOffline(const InstalledGame &game);
+
 // An app from settings.txt's "app:" lines: an .xex or .xbe file, or a
 // package (XeXMenu is one), started as a library game's would be.
 void LaunchApp(const char *path);

@@ -204,6 +204,9 @@ class IntegrationTests(unittest.TestCase):
                         disc.close()
             finally:
                 server.stop()
+    def test_loopback_self_test(self):
+        message = OmniNetISO.self_test(os.environ["NETISO_TEST_SOURCE"], lambda text: None)
+        self.assertTrue(message.startswith("PASS:"))
 
 if __name__ == "__main__":
     unittest.main()

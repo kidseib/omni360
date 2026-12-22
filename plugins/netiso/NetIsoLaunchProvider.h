@@ -42,7 +42,7 @@ inline Decision PrepareNetIso(const Request &request, const Services &services)
 inline LaunchProvider NetIsoProvider()
 {
     LaunchProvider p = {
-        LaunchProviderVersion, sizeof(LaunchProvider), "netiso", PrepareNetIso
+        LaunchProviderVersion, sizeof(LaunchProvider), "netiso", PrepareNetIso, NetworkNetIso
     };
     return p;
 }

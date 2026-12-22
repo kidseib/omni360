@@ -211,6 +211,112 @@ void ConfigureLaunchPlugins(const OmniPlugins::PluginState &state)
     g_pluginState = state;
 }
 
+// The NetISO PC server's private address, from settings.txt's "netiso-pc: ".
+// Empty means unknown: the tile is treated as online and the launcher's own
+// "PC not reachable" message handles it after launch.
+#define NETISO_PROBE_PORT 4323
+#define NETISO_PROBE_WAIT_MS 250
+#define NETISO_PROBE_CACHE_MS 2000
+#ifndef XBOX_SO_BYPASS_SECURITY
+#define XBOX_SO_BYPASS_SECURITY 0x5801
+#endif
+static char g_netIsoHost[64];
+static unsigned long g_netIsoProbeTick = 0;
+static bool g_netIsoProbeOpen = true;
+
+void ConfigureNetIsoProbe(const char *host)
+{
+    g_netIsoHost[0] = '\0';
+    g_netIsoProbeTick = 0;
+    g_netIsoProbeOpen = true;
+    if (!host) return;
+    while (*host == ' ')
+        ++host;
+    size_t n = 0;
+    while (host[n] != '\0' && host[n] != ' ' && host[n] != '\r' && host[n] != '\n' &&
+           n < sizeof(g_netIsoHost) - 1)
+    {
+        g_netIsoHost[n] = host[n];
+        ++n;
+    }
+    g_netIsoHost[n] = '\0';
+}
+
+static bool ProbeTcpPort(const char *host, int port)
+{
+    const unsigned long address = inet_addr(host);
+    if (address == 0 || address == 0xFFFFFFFFUL)
+        return false;
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET)
+        return false;
+    BOOL yes = TRUE;
+    setsockopt(s, SOL_SOCKET, XBOX_SO_BYPASS_SECURITY, (PCSTR)&yes, sizeof(yes));
+    u_long nonBlocking = 1;
+    ioctlsocket(s, FIONBIO, &nonBlocking);
+    sockaddr_in to;
+    memset(&to, 0, sizeof(to));
+    to.sin_family = AF_INET;
+    to.sin_port = htons((unsigned short)port);
+    to.sin_addr.s_addr = address;
+    bool open = false;
+    if (connect(s, (sockaddr *)&to, sizeof(to)) == 0)
+        open = true;
+    else if (WSAGetLastError() == WSAEWOULDBLOCK)
+    {
+        fd_set writable, failed;
+        FD_ZERO(&writable);
+        FD_SET(s, &writable);
+        FD_ZERO(&failed);
+        FD_SET(s, &failed);
+        timeval wait;
+        wait.tv_sec = 0;
+        wait.tv_usec = NETISO_PROBE_WAIT_MS * 1000;
+        const int ready = select(0, NULL, &writable, &failed, &wait);
+        open = ready > 0 && FD_ISSET(s, &writable) && !FD_ISSET(s, &failed);
+    }
+    closesocket(s);
+    return open;
+}
+
+// The host's reachability callback for network providers. Unknown host or
+// other identities report online. The result is cached briefly so a library
+// of many tiles does not probe once per tile.
+static bool NetworkReachableProbe(unsigned networkIdentity)
+{
+    if (networkIdentity != OmniPlugins::NetworkNetIso)
+        return true;
+    if (g_netIsoHost[0] == '\0')
+        return true;
+    const unsigned long now = GetTickCount();
+    if (g_netIsoProbeTick != 0 && now - g_netIsoProbeTick < NETISO_PROBE_CACHE_MS)
+        return g_netIsoProbeOpen;
+    g_netIsoProbeOpen = ProbeTcpPort(g_netIsoHost, NETISO_PROBE_PORT);
+    g_netIsoProbeTick = now != 0 ? now : 1;
+    return g_netIsoProbeOpen;
+}
+
+static OmniPlugins::Services PluginServices()
+{
+    OmniPlugins::Services services;
+    memset(&services, 0, sizeof(services));
+    services.isFile = IsFile;
+    services.networkReachable = NetworkReachableProbe;
+    return services;
+}
+
+static const OmniPlugins::PluginDescriptor *PluginForFolder(const char *folder)
+{
+    if (!folder)
+        return NULL;
+    const OmniPlugins::Request request = { folder };
+    const OmniPlugins::PluginDescriptor *plugins = OmniPlugins::BuiltInPlugins();
+    for (int i = 0; i < OmniPlugins::BuiltinPluginCount; ++i)
+        if (OmniPlugins::ValidDescriptor(plugins[i]) && plugins[i].claims && plugins[i].claims(request))
+            return &plugins[i];
+    return NULL;
+}
+
 bool IsPluginManagedGame(const InstalledGame &game)
 {
     const OmniPlugins::Request request = { game.packagePath };
@@ -218,11 +324,36 @@ bool IsPluginManagedGame(const InstalledGame &game)
         request, OmniPlugins::BuiltInPlugins(), OmniPlugins::BuiltinPluginCount);
 }
 
+const char *PluginNetworkName(const InstalledGame &game)
+{
+    if (!game.folder)
+        return NULL;
+    const OmniPlugins::PluginDescriptor *d = PluginForFolder(game.packagePath);
+    if (!d || d->networkIdentity == OmniPlugins::NetworkNone)
+        return NULL;
+    return d->networkName;
+}
+
+bool IsPluginNetworkGame(const InstalledGame &game)
+{
+    return PluginNetworkName(game) != NULL;
+}
+
+bool PluginGameOffline(const InstalledGame &game)
+{
+    if (!game.folder)
+        return false;
+    const OmniPlugins::PluginDescriptor *d = PluginForFolder(game.packagePath);
+    if (!d || d->networkIdentity == OmniPlugins::NetworkNone)
+        return false;
+    return !NetworkReachableProbe(d->networkIdentity);
+}
+
 static OmniPlugins::LaunchPlan PreparePluginLaunch(const InstalledGame &game)
 {
     if (!game.folder) return OmniPlugins::EmptyPlan();
     const OmniPlugins::Request request = { game.packagePath };
-    const OmniPlugins::Services services = { IsFile };
+    const OmniPlugins::Services services = PluginServices();
     return OmniPlugins::ResolveBuiltInLaunch(request, services, g_pluginState);
 }
 
@@ -256,7 +387,7 @@ static OmniPlugins::LaunchPlan PreparePathPluginLaunch(const char *file)
     if (!ParentFolderOfFile(file, folder, sizeof(folder)))
         return OmniPlugins::EmptyPlan();
     const OmniPlugins::Request request = { folder };
-    const OmniPlugins::Services services = { IsFile };
+    const OmniPlugins::Services services = PluginServices();
     return OmniPlugins::ResolveBuiltInLaunch(request, services, g_pluginState);
 }
 

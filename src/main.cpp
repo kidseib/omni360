@@ -4210,24 +4210,39 @@ static bool SetSettingsValue(const char *key, const char *value)
 
 static OmniPlugins::PluginState g_pluginSettings;
 
+static bool ReadPluginSettingFromFile(const char *key, char *out, size_t outSize)
+{
+    GetSettingsShort(key, out, outSize);
+    return out[0] != '\0';
+}
+
+static bool WritePluginSettingToFile(const char *key, const char *value)
+{
+    return SetSettingsValue(key, value);
+}
+
+// Reloaded at startup and after every toggle, so the switches in settings.txt
+// are the only source of truth and survive a relaunch.
 static void ApplyPluginSettings()
 {
-    const OmniPlugins::PluginDescriptor *d = OmniPlugins::BuiltInPlugins();
-    for (int i = 0; i < OmniPlugins::BuiltinPluginCount; ++i)
-    {
-        char value[32];
-        GetSettingsShort(d[i].settingKey, value, sizeof(value));
-        OmniPlugins::SetEnabled(g_pluginSettings, i, value);
-    }
+    OmniPlugins::LoadPluginSettings(g_pluginSettings, ReadPluginSettingFromFile);
+    char host[64];
+    GetSettingsShort("netiso-pc: ", host, sizeof(host));
+    ConfigureNetIsoProbe(host);
     ConfigureLaunchPlugins(g_pluginSettings);
 }
 
 static void ToggleBuiltInPlugin(int index)
 {
     if (index < 0 || index >= OmniPlugins::BuiltinPluginCount) return;
-    const OmniPlugins::PluginDescriptor &d = OmniPlugins::BuiltInPlugins()[index];
-    if (SetSettingsValue(d.settingKey, g_pluginSettings.enabled[index] ? "off" : "yes"))
+    OmniPlugins::PluginState next = g_pluginSettings;
+    next.enabled[index] = !next.enabled[index];
+    if (OmniPlugins::SavePluginEnabled(index, next, WritePluginSettingToFile))
+    {
         ApplyPluginSettings();
+        if (g_pluginSettings.enabled[index] != next.enabled[index])
+            ShowMessageUI("Plugin setting not saved", "settings.txt did not keep the new value.", NULL);
+    }
     else
         ShowMessageUI("Plugin setting not saved", "Could not write settings.txt.", NULL);
 }
@@ -7263,13 +7278,37 @@ static int MergeNewGames(Library &lib, int from, int found)
         // An extracted game left in a content folder is a mod installed
         // beside its original (Rock Band 3 Deluxe, issue #46), not a copy.
         const bool contentFolderGame = game.folder && InContentTypeFolder(game.packagePath);
+        const bool gameNetwork = IsPluginNetworkGame(game);
         for (int j = 0; j < kept && !gone && !noIds && !contentFolderGame; ++j)
         {
             InstalledGame &listed = lib.games[j];
             if (listed.titleId != game.titleId || (listed.folder && InContentTypeFolder(listed.packagePath)))
                 continue;
+            const bool listedNetwork = IsPluginNetworkGame(listed);
             unsigned long mediaId = 0;
-            if (IsSetDisc(listed) && IsSetDisc(game))
+            if (!gone && listedNetwork != gameNetwork)
+            {
+                // Same release kept both as a network tile and locally: the
+                // local copy wins, whichever folder the scan found first.
+                OmniPlugins::CopySlot a = { listed.titleId, listed.mediaId, listed.discNumber, listedNetwork };
+                OmniPlugins::CopySlot b = { game.titleId, game.mediaId, game.discNumber, gameNetwork };
+                const OmniPlugins::CopyPreference preference = OmniPlugins::PreferLocalNetworkCopy(a, b);
+                if (preference == OmniPlugins::CopyReplaceListedWithCandidate)
+                {
+                    dprintf("  %s -> local copy replaces network tile %s\n", game.packagePath, listed.packagePath);
+                    InstalledGame local = game;
+                    memset(&game, 0, sizeof(game));
+                    FreeInstalledGames(&listed, 1);
+                    listed = local;
+                    gone = true;
+                }
+                else if (preference == OmniPlugins::CopyKeepListed)
+                {
+                    FreeInstalledGames(&game, 1);
+                    gone = true;
+                }
+            }
+            if (!gone && IsSetDisc(listed) && IsSetDisc(game))
             {
                 if (!GameHasDisc(listed, game.discNumber, &mediaId))
                 {
@@ -7284,7 +7323,7 @@ static int MergeNewGames(Library &lib, int from, int found)
                     gone = true;
                 }
             }
-            else if (listed.mediaId == game.mediaId && listed.discNumber == game.discNumber &&
+            else if (!gone && listed.mediaId == game.mediaId && listed.discNumber == game.discNumber &&
                      KeptTheSameWay(listed, game))
             {
                 FreeInstalledGames(&game, 1);
@@ -7414,6 +7453,21 @@ static void ReadLibrary(Library &lib, const LibraryFolders &folders)
             _snprintf(game.displayName, sizeof(game.displayName), shared ? "%s (extracted)" : "%s", listed);
         else if (inContent)
             _snprintf(game.displayName, sizeof(game.displayName), "Title %08lX", game.titleId);
+        game.displayName[sizeof(game.displayName) - 1] = '\0';
+    }
+
+    // A network tile whose PC server does not answer shows it on its name, so
+    // it is clear before pressing A. Launch is also blocked with the same
+    // plain message; local games are left exactly as they are.
+    for (int i = 0; i < lib.count; ++i)
+    {
+        InstalledGame &game = lib.games[i];
+        const char *network = PluginNetworkName(game);
+        if (network == NULL || !PluginGameOffline(game))
+            continue;
+        const size_t len = strlen(game.displayName);
+        if (len + 1 < sizeof(game.displayName))
+            _snprintf(game.displayName + len, sizeof(game.displayName) - len, " (%s offline)", network);
         game.displayName[sizeof(game.displayName) - 1] = '\0';
     }
 
@@ -17220,7 +17274,10 @@ static void FillStorageRequest(const Library &lib, const char *gamesPath, Storag
     }
     for (int i = 0; i < lib.count && request.folderCount < STORAGE_MAX_FOLDERS; ++i)
     {
-        if (!lib.games[i].folder)
+        // Network tiles live in Hdd1:\NetISO only as launcher pointers; they
+        // hold none of the game on this console, so they are kept out of
+        // local storage totals and out of the Storage page's removal list.
+        if (!lib.games[i].folder || IsPluginNetworkGame(lib.games[i]))
             continue;
         // The whole game's folder, every disc of it.
         StorageFolderGame &f = request.folders[request.folderCount++];
@@ -18062,7 +18119,7 @@ static void BuildSettingsPage(SettingsPage &page, const Library &lib, const char
 
     if (page.section == SETTINGS_SECTION_PLUGINS)
     {
-        AddSettingsRow(page, SETTINGS_VIEW_HEADING, "Source-level Plugin SDK v1");
+        AddSettingsRow(page, SETTINGS_VIEW_HEADING, "Source-level Plugin SDK v2");
         const OmniPlugins::PluginDescriptor *plugins = OmniPlugins::BuiltInPlugins();
         for (int i = 0; i < OmniPlugins::BuiltinPluginCount; ++i)
         {

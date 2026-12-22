@@ -33,7 +33,7 @@ deployment off. If a component is missing it stops with one `ERROR:` line naming
 ## Output folder must contain
 
 `Omni360.xex` (fresh copy from `Release\Omni360.xex`), `BUILD-INFO.txt`, `build.log`,
-`PC-Bridge\` (scripts and README only), `TEST-ON-XBOX.md`, `XDK-READY.md`.
+`PC-Bridge\` (scripts, self-test CMD and README only), `TEST-ON-XBOX.md`, `XDK-READY.md`.
 
 ## Checks the script makes
 

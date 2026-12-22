@@ -1,4 +1,4 @@
-# Omni NetISO 0.2.0-preview
+# Omni NetISO 0.3.0-preview
 
 **PC bridge preview; not a complete console release.** A private LAN utility for making your own Xbox 360 ISO images and extracted game folders appear in Omni360 as existing NetISO launcher tiles. The full game stays on the PC, NAS-mounted drive or server. It reuses the existing NetISO Manager launcher and streaming protocol rather than reimplementing the disc driver.
 
@@ -15,6 +15,16 @@ The window has only these fields: **Games folder** (with **Browse**), **Xbox IP*
 
 You must **already have a compatible, working NetISO console driver configured to the PC's IP**. The bridge displays the PC address to use. Refer to the separate [NetISO Manager project](https://github.com/HB-Agadir/NetISO-Manager) for its driver requirements and documentation. Do not install its plugin blindly on a new softmod or overwrite existing DashLaunch slots. This branch does not install or redistribute the driver, write `launch.ini`, touch Aurora's database, or change firewall settings. If Windows asks about firewall access, use only the private network, not public networks; do not forward port 4323 on your router. FTP sends its password unencrypted, so use your trusted LAN only.
 
+## Check this PC first (no Xbox needed)
+
+Double-click **TEST-OMNI-NETISO.cmd**, or run:
+
+```sh
+python OmniNetISO.py --self-test
+```
+
+It starts the same restricted server on `127.0.0.1` with a temporary synthetic game (metadata only, not a playable title), connects a synthetic client, mounts and reads a sector, stops the server, and prints a `PASS:` line or `FAIL:` with one plain sentence. It needs no Xbox, changes no firewall rule and leaves no files behind. On first use it downloads the pinned NetISO Manager files with hash checks. Use `--netiso-source <app folder>` to run offline from an existing pinned copy.
+
 For a first hardware test, try it with a **single known-good, owned game** and a separately established working NetISO configuration. Normal upstream Omni360 is expected to discover the local XEX tile, but this has not been verified on a real console. The experimental Omni360 source branch also has the dedicated provider, but cannot yet be built here without an authorised Xbox 360 XDK and Visual Studio 2010.
 
 ## BadAvatar / XeUnshackle: what is known and what is not
@@ -23,7 +33,7 @@ For a first hardware test, try it with a **single known-good, owned game** and a
 - **Known about XeUnshackle:** [XeUnshackle](https://github.com/Byrom90/XeUnshackle) applies the same hypervisor and kernel patch set that RGH/JTAG NAND images use and loads DashLaunch from memory. It supports `launch.ini` plugin slots, and ABadAvatar is only an automatic entry point for BadUpdate.
 - **Also listed by a community wiki:** the ConsoleMods wiki page for cOz's NetISO lists DashLaunch with RGH/JTAG **or XeUnshackle** as its requirement, and warns that the plugin may conflict with other plugins such as `xbdm.xex` and that some games fail to load.
 - **Not verified:** NetISO Manager's own launcher and server have no published test on BadUpdate, ABadAvatar or XeUnshackle. No test has been run on Josh's console for this preview. Do not treat the wiki list as proof for this launcher.
-- **What must be tested on the console:** that the NetISO 1.0 plugin loads in a free DashLaunch plugin slot, that a stamped tile mounts a disc and plays with live reads from the PC, that the Guide button still returns to the dashboard, and that a local game still starts. Do not install DashLaunch or any plugin into the NAND on a BadUpdate/XeUnshackle console; it can brick a retail NAND. This preview never installs drivers or edits `launch.ini`.
+- **What must be tested on the console:** that the NetISO 1.0 plugin loads in a free DashLaunch plugin slot, that a stamped tile mounts a disc and plays with live reads from the PC, that the Guide button still returns to the dashboard, and that a local game still starts. Do not install DashLaunch or any plugin into the NAND on a BadUpdate/XeUnshackle console; it can brick a retail NAND. This preview never installs drivers or edits `launch.ini`. See `docs/dev/BADAVATAR-NETISO.md` for the safe order of checks and the signs that mean stop.
 
 ## Headless Linux/Windows server
 
@@ -39,6 +49,6 @@ Repeat `--root` for multiple folders. The program asks for the FTP password with
 - Binds the server to the local interface used to reach the selected Xbox and accepts connections from that IP only.
 - Never deletes existing folders or overwrites an existing launcher. Conflicting files are skipped; stale tiles remain on the Xbox and do not launch games not served by the current catalog. A partial verified temporary launcher can resume on the next sync. Invalid or ambiguous folders require manual review.
 - Reads game data on the PC as the console requests it; not remote video streaming. No independent native NAS/SMB driver on the Xbox.
-- 13 desktop tests: 12 bridge tests (including checks that saved preferences never contain a password and that FTP failures give plain messages) and 1 protocol integration test that runs when `NETISO_TEST_SOURCE` points at the pinned upstream `app` folder. The integration test uses real pinned upstream modules, synthetic game metadata, stamped XEX generation, simulated Omni360 FTP, and a real localhost NetISO mount and disc read. The Windows GUI was only smoke-tested with a synthetic game folder; **Start** was not pressed and no physical Xbox has been tested. Do not treat the synthetic XEX as a playable title.
+- 14 desktop tests: 12 bridge tests (including checks that saved preferences never contain a password and that FTP failures give plain messages) and 2 protocol integration tests that run when `NETISO_TEST_SOURCE` points at the pinned upstream `app` folder (scan/stamp/sync/serve, and the loopback self-test). The integration tests use real pinned upstream modules, synthetic game metadata, stamped XEX generation, simulated Omni360 FTP, and a real localhost NetISO mount and disc read. The Windows GUI was smoke-tested in pass 2 with a synthetic game folder; **Start** was not pressed and no physical Xbox has been tested. Do not treat the synthetic XEX as a playable title.
 
 Run the desktop tests with `python -m unittest -v test_bridge` from this folder. For the protocol integration test, set the environment variable `NETISO_TEST_SOURCE` to the pinned upstream source app folder. The dependency revision and file hashes are recorded in the Python source. The source remains AGPL-3.0; upstream NetISO Manager remains GPL-3.0.
