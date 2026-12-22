@@ -271,3 +271,12 @@ The Xbox 360 only plays one kind of video file: WMV9 (Main profile) with a sound
 - **Garbled game names** — STFS display-name encoding. `StfsParser.cpp` detects UTF-8 versus UTF-16BE per file and re-encodes both to UTF-8. If a name still looks wrong, that is worth reporting rather than expected.
 
 Unfinished downloads survive quitting Omni360 or turning the console off: the Queue is saved, and each one carries on from where it stopped the next time Omni360 starts. A paused one stays paused. A download that failed isn't retried by itself; start it again from the game's page.
+
+
+## Experimental NetISO launch provider
+
+This is an experimental fork branch, not an upstream Omni360 release. It needs a separately built XDK candidate and an independently working [NetISO Manager](https://github.com/HB-Agadir/NetISO-Manager) setup on the same wired home network, for games you own. Generate its launcher tiles under the default `Hdd1:\NetISO` folder, then add that folder in Omni360's library folder settings and rescan. Only direct child tile folders containing both `netiso.cfg` and `default.xex` are accepted by the provider. Do not use this reserved folder for ordinary installed games. A tile uses its original local launcher to request the network disc; no full game is copied by this adapter.
+
+The PC server and third-party console plugin must already be configured and running. No plugin is installed, no `launch.ini` is edited, and no Aurora database is changed by Omni360's adapter. Do not enable the candidate as your default dashboard before testing. Test on RGH/JTAG first; BadAvatar/XeUnshackle compatibility is not verified. Keep an independent known-good dashboard and a backup of your console configuration. Do not install upstream in-app updates over the experimental copy; future fork builds need their own update channel.
+
+Missing tile files block launch and write a diagnostic to Omni360's log. Server reachability and disc mounting are handled by the existing NetISO launcher, not this SDK; a visible tile does not mean the PC is online. Offline UI, native network browsing, multi-server support and dynamic plugin loading are not implemented.

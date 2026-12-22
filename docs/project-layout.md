@@ -78,6 +78,8 @@ The logo comes from `Media/Omni360-logo.svg`. `tools/make_wordmark.py` reads it 
 
 `settings.h` holds the version string and `MAX_TEXT_LENGTH`.
 
+The fork's experimental `plugins/sdk/LaunchProvider.h` and `plugins/netiso/NetIsoLaunchProvider.h` are header-only C++98 source extensions registered in `plugins/PluginRegistry.h`, which is included by `src/Launch.cpp`. `plugins/tests/launch_provider_test.cpp` is a standalone host-side test for the contract; the console build still requires the XDK.
+
 ## Embedded Libraries And Vendor Code
 
 `SSL/` is BearSSL source, compiled directly into the main binary. These docs cover how `XboxTLS.cpp` uses BearSSL, not BearSSL internals.

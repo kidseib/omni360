@@ -17,6 +17,7 @@ DESCRIPTION : Starting games and other apps. See Launch.h.
 #include "GameInstaller.h" // FolderGameLaunchName
 #include "GameMarks.h"     // LaunchFileFor, issue #70
 #include "FolderGames.h"   // FolderGameExecutable: a port's own .xex, issue #124
+#include "../plugins/PluginRegistry.h" // source-level launch extensions
 
 // NTSTATUSes, which xtl.h doesn't define.
 extern "C" LONG XexGetModuleHandle(PSZ moduleName, PHANDLE outHandle);
@@ -207,6 +208,30 @@ void LaunchInstalledGame(const InstalledGame &game)
     {
         LaunchIndieGame(game);
         return;
+    }
+    // External launcher folders have their own start contract. In particular,
+    // do not attach a trainer to a stamped NetISO launcher or replace its
+    // default.xex with a game-specific executable override.
+    if (game.folder)
+    {
+        const OmniPlugins::Request request = { game.packagePath };
+        const OmniPlugins::Services services = { IsFile };
+        const OmniPlugins::LaunchPlan plan = OmniPlugins::ResolveBuiltInLaunch(request, services);
+        if (plan.action == OmniPlugins::BlockLaunch)
+        {
+            dprintf("[launch] plugin %s blocked launch: %s\n",
+                    plan.provider ? plan.provider : "unknown",
+                    plan.reason ? plan.reason : "unknown reason");
+            LogFlush();
+            return;
+        }
+        if (plan.action == OmniPlugins::LaunchDefaultXex)
+        {
+            dprintf("[launch] provider %s: %s\n", plan.provider, plan.executable);
+            LaunchByDriveName(plan.executable);
+            LaunchExecutable(plan.executable);
+            return;
+        }
     }
     StartTrainerFor(game.titleId, game.displayName);
     if (game.folder)

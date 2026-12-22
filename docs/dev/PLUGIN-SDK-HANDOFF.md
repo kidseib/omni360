@@ -1,0 +1,25 @@
+# Experimental plugin SDK and network library handoff
+
+Status: source-level launch contract v1 and NetISO tile adapter; no console build or hardware verification yet.
+
+## Verified upstream architecture
+
+- Omni360 is AGPL-3.0, and its documented build requires Visual Studio 2010 with the official Xbox 360 XDK.
+- Its library already discovers extracted games by their local XEX and has a common launch path.
+- [NetISO Manager](https://github.com/HB-Agadir/NetISO-Manager) (GPL-3.0) uses local per-title launcher tiles and cOz's NetISO system driver to mount a virtual disc, reading it from the host PC while the title runs. Its stated support is RGH/JTAG. The existing launcher handles the mount after Omni360 hands off.
+- Keep the historical attribution and licence; do not bundle or assume a licence for third-party XEX binaries.
+
+## Next phases
+
+1. Build the original fork and the experimental branch with the same authorised XDK toolchain. Stage the candidate separately, launch as an app, retain the original dashboard. Log and verify ordinary local folder/package launch behaviour.
+2. On known-supported RGH/JTAG hardware, configure the existing NetISO Manager and use a small, owned game backup. Check that the tile appears with the correct title ID; launch it, play through live disc reads, open Guide, return to Omni360, launch a local game, repeat. Disconnect the PC and confirm graceful failure/recovery. Repeat with the console's softmod **only after** verifying plugin-loading support; do not auto-install or edit launch.ini.
+3. Add explicit network-provider identity, settings, disable/uninstall semantics and offline status to the library. Preserve stable game IDs, prefer local copies and keep network entries out of local storage/deletion accounting. No filesystem or kernel driver is loaded from untrusted manifests.
+4. Move PC discovery and catalog sync into the existing helper or a separate LAN-only sidecar, with explicit user-selected roots and access limited to the local network. No SMBv1 dependency or WAN exposure. Reuse NetISO protocol only after interoperability tests. NAS share roots can be mounted on that host.
+5. Expand the SDK to library enumeration and configuration hooks. A source-level registration table is intentional for v1; versioned external XEX ABI and permissions require separate design and hardware testing. Native third-party XEX code is not sandboxed. Treat all executable modules as trusted code and make loading explicit, never automatic.
+
+Host test command (from repo root):
+
+```sh
+g++ -std=c++98 -Wall -Wextra -Werror -pedantic plugins/tests/launch_provider_test.cpp -o /tmp/omni-plugin-test
+/tmp/omni-plugin-test
+```
