@@ -28835,6 +28835,12 @@ static bool AppSocketsAnswered(const InstalledGame &app)
 // A on an app. Returns only if it didn't start, having said so.
 static void PlayApp(const InstalledGame &app)
 {
+    const char *pluginBlocked = PluginLaunchBlockReasonForPath(app.packagePath);
+    if (pluginBlocked)
+    {
+        ShowMessageUI("Plugin launch blocked", pluginBlocked, NULL);
+        return;
+    }
     if (!AppSocketsAnswered(app))
         return;
     if (!ConfirmLeaving())
@@ -31770,8 +31776,16 @@ static bool FilesInput(Shell &shell, const UiInput &input, const char *gamesPath
         // trying a build without adding its folder anywhere.
         const char *name = L.entries[shell.filesSelected[pane]].name;
         char file[MAX_TEXT_LENGTH];
-        if (FolderChild(path, name, file, sizeof(file)) && ConfirmLeaving())
+        if (FolderChild(path, name, file, sizeof(file)))
         {
+            const char *pluginBlocked = PluginLaunchBlockReasonForPath(file);
+            if (pluginBlocked)
+            {
+                ShowMessageUI("Plugin launch blocked", pluginBlocked, NULL);
+                return true;
+            }
+            if (!ConfirmLeaving())
+                return true;
             dprintf("Starting from Files: %s\n", file);
             RenderLaunchFrame(Tr(STR_STARTING), name, 0);
             LaunchApp(file);

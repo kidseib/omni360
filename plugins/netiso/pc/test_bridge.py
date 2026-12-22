@@ -50,6 +50,44 @@ class BridgeTests(unittest.TestCase):
         for address in ("8.8.8.8", "127.0.0.1", "0.0.0.0", "::1"):
             with self.assertRaises(ValueError):
                 lan_address(address)
+        with self.assertRaises(ValueError) as ctx:
+            lan_address("8.8.8.8")
+        self.assertIn("private home network", str(ctx.exception))
+    def test_missing_folder_has_plain_message(self):
+        with tempfile.TemporaryDirectory() as directory:
+            missing = str(Path(directory) / "gone")
+            with self.assertRaises(OmniNetISO.BridgeError) as ctx:
+                OmniNetISO.list_games([missing], directory, print)
+            self.assertIn("gone", str(ctx.exception))
+    def test_ftp_failures_have_plain_messages(self):
+        def attempt(connect_error, login_error):
+            class FakeFTP:
+                def __init__(self, timeout=10):
+                    pass
+                def connect(self, host, port):
+                    if connect_error is not None:
+                        raise connect_error
+                def login(self, user, password):
+                    if login_error is not None:
+                        raise login_error
+                def set_pasv(self, value):
+                    pass
+                def close(self):
+                    pass
+                def quit(self):
+                    pass
+            with mock.patch.object(OmniNetISO.ftplib, "FTP", FakeFTP):
+                try:
+                    OmniNetISO.open_ftp("192.168.1.42", "xboxftp", "xboxftp")
+                    return None
+                except OmniNetISO.BridgeError as exc:
+                    return str(exc)
+        self.assertIn("did not answer", attempt(socket.timeout("timed out"), None))
+        self.assertIn("refused the FTP connection", attempt(ConnectionRefusedError(), None))
+        self.assertIn("refused the FTP login",
+                      attempt(None, ftplib.error_perm("530 Login incorrect")))
+        self.assertIn("cannot reach", attempt(OSError("no route"), None))
+        self.assertIsNone(attempt(None, None))
     def test_settings_never_store_password(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "settings.json"

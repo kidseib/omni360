@@ -19,7 +19,7 @@ import sys
 import threading
 import urllib.request
 
-VERSION = "0.1.0-preview"
+VERSION = "0.2.0-preview"
 REVISION = "5b841810c6694a5e1c0a1e50f775198269fd6766"
 UPSTREAM = "https://raw.githubusercontent.com/HB-Agadir/NetISO-Manager/" + REVISION + "/app/"
 DEPENDENCIES = {
@@ -33,22 +33,35 @@ DEPENDENCIES = {
 }
 ROOT = "/Hdd1/NetISO"
 MAX_TILE_BYTES = 1024 * 1024
+DEFAULT_FTP_USER = "xboxftp"
+DEFAULT_FTP_PASSWORD = "xboxftp"
 LAN_NETWORKS = tuple(ipaddress.ip_network(x) for x in
                      ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+
+class BridgeError(Exception):
+    """An error whose text is one plain sentence for the user."""
 
 def git_blob_hash(data):
     return hashlib.sha1(("blob %d\0" % len(data)).encode("ascii") + data).hexdigest()
 
 def lan_address(value):
-    address = ipaddress.IPv4Address(value.strip())
+    try:
+        address = ipaddress.IPv4Address(value.strip())
+    except ValueError as exc:
+        raise ValueError("That is not an IPv4 address; enter the Xbox address like 192.168.1.50.") from exc
     if not any(address in net for net in LAN_NETWORKS):
-        raise ValueError("Use a private IPv4 LAN address for the Xbox (not a public IP).")
+        raise ValueError("That is not a private home network address; enter the Xbox address like 192.168.1.50.")
     return str(address)
 
 def local_address(console):
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-        sock.connect((console, 4323))
-        return lan_address(sock.getsockname()[0])
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect((console, 4323))
+            return lan_address(sock.getsockname()[0])
+    except ValueError:
+        raise
+    except OSError as exc:
+        raise BridgeError("This PC has no network route to the Xbox; check both are on the same home network.") from exc
 
 def prepare_dependencies(folder, log, allow_download=True):
     folder = Path(folder).resolve()
@@ -230,17 +243,62 @@ def select_tiles(iso, roots, log):
             supported.append(tile)
     return supported
 
+def prepare_games(roots, cache, log, source=None):
+    """Prepare pinned modules and scan only the given folder(s)."""
+    roots = [str(Path(p).expanduser().resolve()) for p in roots]
+    if not roots or not all(Path(p).is_dir() for p in roots):
+        raise BridgeError("The game folder is gone; choose the folder that holds your games again.")
+    try:
+        iso, net, stub = prepare_dependencies(source or cache, log, allow_download=not source)
+    except ValueError as exc:
+        raise BridgeError("The NetISO Manager files are wrong or missing; check Internet access or clear the OmniNetISO cache folder and try again.") from exc
+    except OSError as exc:
+        raise BridgeError("The bridge could not download the NetISO Manager files; check this PC has Internet access and try again.") from exc
+    return iso, net, stub, select_tiles(iso, roots, log)
+
+def list_games(roots, cache, log, source=None):
+    return prepare_games(roots, cache, log, source)[3]
+
+def open_ftp(console, user, password):
+    """Connect and log in, with one plain error sentence for each failure."""
+    ftp = ftplib.FTP(timeout=10)
+    try:
+        ftp.connect(console, 21)
+    except (socket.timeout, TimeoutError) as exc:
+        ftp.close()
+        raise BridgeError("The Xbox did not answer; check it is on, Omni360 is open with FTP on, and the IP is right.") from exc
+    except ConnectionRefusedError as exc:
+        ftp.close()
+        raise BridgeError("The Xbox refused the FTP connection; turn on the FTP server in Omni360 Settings and check the IP.") from exc
+    except OSError as exc:
+        ftp.close()
+        raise BridgeError("The PC cannot reach the Xbox; check both are on the same home network and the IP is right.") from exc
+    try:
+        ftp.login(user, password)
+    except ftplib.Error as exc:
+        ftp.close()
+        raise BridgeError("The Xbox refused the FTP login; check the FTP username and password in Omni360 Settings (default is xboxftp).") from exc
+    except (OSError, EOFError) as exc:
+        ftp.close()
+        raise BridgeError("The FTP login did not finish; check the Xbox FTP server is on and try again.") from exc
+    try:
+        ftp.set_pasv(True)
+    except OSError:
+        pass
+    return ftp
+
 def restricted_server(module, bind, console, log):
     """Reuse the upstream NetISO protocol but accept the selected Xbox only."""
     class Server(module.NetIsoServer):
         def start(self):
+            self.accepted_count = 0
             listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             try:
                 listener.bind((bind, self.port))
                 listener.listen(4)
-            except OSError:
+            except OSError as exc:
                 listener.close()
-                raise
+                raise BridgeError("The PC could not open port 4323; close any other NetISO server and allow Python on Private networks in Windows Firewall.") from exc
             self._listener = listener
             threading.Thread(target=self._accept_loop, args=(listener,), daemon=True).start()
             self._on_event("server", "Listening on %s:%d for %s only" %
@@ -257,35 +315,40 @@ def restricted_server(module, bind, console, log):
                 conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 with self._lock:
                     self._clients.add(conn)
+                self.accepted_count += 1
                 threading.Thread(target=self._serve, args=(conn, address[0]), daemon=True).start()
     return Server(lambda kind, msg: log(str(msg)) if kind != "trace" else None)
 
-def start_bridge(roots, console, user, password, cache, log, sync=True, source=None):
-    roots = [str(Path(p).resolve()) for p in roots]
-    if not roots or not all(Path(p).is_dir() for p in roots):
-        raise ValueError("Choose existing game folders.")
+def start_bridge(roots, console, user, password, cache, log, sync=True, source=None, on_tiles=None):
     console = lan_address(console)
     bind = local_address(console)
-    iso, net, stub = prepare_dependencies(source or cache, log, allow_download=not source)
-    log("Scanning selected folders (large libraries can take a while).")
-    tiles = select_tiles(iso, roots, log)
+    iso, net, stub, tiles = prepare_games(roots, cache, log, source)
     if not tiles:
-        raise ValueError("No supported ISO or extracted Xbox 360 games found.")
+        raise BridgeError("No Xbox 360 ISO files or game folders were found; pick the folder that holds your games.")
+    if on_tiles is not None:
+        on_tiles([t.name for t in tiles])
     log("Found %d game tile(s)." % len(tiles))
     if sync:
         if not user or not password:
-            raise ValueError("Enter the FTP credentials configured in Omni360.")
-        with ftplib.FTP(timeout=20) as ftp:
-            ftp.connect(console, 21)
-            ftp.login(user, password)
-            ftp.set_pasv(True)
+            raise BridgeError("Enter the FTP username and password from Omni360 (the default for both is xboxftp).")
+        ftp = open_ftp(console, user, password)
+        try:
             accepted = sync_tiles(ftp, [(t.name, iso.tile_files(
                 stub, t, "Start Omni NetISO on your PC.", 0)) for t in tiles], log)
+        except ftplib.Error as exc:
+            raise BridgeError("The FTP sync with the Xbox failed; check the FTP server in Omni360 is on and try again.") from exc
+        except OSError as exc:
+            raise BridgeError("The connection to the Xbox dropped during sync; check the home network and try again.") from exc
+        finally:
+            try:
+                ftp.quit()
+            except Exception:
+                ftp.close()
         tiles = [t for t in tiles if t.name in accepted]
     else:
         log("Serve-only mode: existing console launchers must match this exact catalog; FTP verification skipped.")
     if not tiles:
-        raise RuntimeError("No verified tiles are available to serve.")
+        raise BridgeError("No launcher tile could be verified on the Xbox; check the FTP account can write to Hdd1 and try again.")
     server = restricted_server(net, bind, console, log)
     server.set_tiles(tiles)
     server.start()
@@ -308,6 +371,7 @@ def load_settings():
         return {}
 
 def save_settings(folder, console, user, sync):
+    # Only non-secret preferences; a password is never passed or written.
     path = settings_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
@@ -320,116 +384,234 @@ def gui():
     from tkinter import filedialog, ttk
     root = tk.Tk()
     root.title("Omni NetISO " + VERSION)
-    root.geometry("680x550")
+    root.geometry("620x520")
     root.columnconfigure(1, weight=1)
-    root.rowconfigure(8, weight=1)
     settings = load_settings()
     folder = tk.StringVar(value=settings.get("folder", ""))
     console = tk.StringVar(value=settings.get("console", ""))
-    user = tk.StringVar(value=settings.get("user", "xboxftp"))
     password = tk.StringVar()
-    status = tk.StringVar(value="Select a folder and connect to the Xbox.")
-    sync = tk.BooleanVar(value=settings.get("sync", True))
+    user = settings.get("user", DEFAULT_FTP_USER) or DEFAULT_FTP_USER
+    status = tk.StringVar(value="Choose the folder that holds your Xbox 360 games.")
+    found_text = tk.StringVar(value="Games found: 0")
     events = queue.Queue()
     server = [None]
     busy = [False]
+    probing = [False]
+    generation = [0]
+    connected = [False]
 
-    def choose():
-        path = filedialog.askdirectory()
-        if path:
-            folder.set(path)
-    ttk.Label(root, text="Game folder").grid(row=0, column=0, sticky="w", padx=12, pady=8)
-    ttk.Entry(root, textvariable=folder).grid(row=0, column=1, sticky="ew", padx=5)
-    ttk.Button(root, text="Browse", command=choose).grid(row=0, column=2, padx=12)
-    for row, label, var in ((1, "Xbox IP", console), (2, "FTP username", user),
-                            (3, "FTP password", password)):
-        ttk.Label(root, text=label).grid(row=row, column=0, sticky="w", padx=12, pady=8)
-        ttk.Entry(root, textvariable=var, show="*" if row == 3 else "").grid(
-            row=row, column=1, columnspan=2, sticky="ew", padx=12)
-    ttk.Checkbutton(root, text="Sync launcher tiles via Omni360 FTP", variable=sync).grid(
-        row=4, column=0, columnspan=3, sticky="w", padx=12)
-    ttk.Label(root, text="First start fetches verified NetISO Manager components. Requires an already working NetISO driver on the console. "
-                        "Only use on your private LAN; no Internet port forwarding.",
-              wraplength=620).grid(row=5, column=0, columnspan=3, sticky="w", padx=12, pady=8)
-    logbox = tk.Text(root, height=12, wrap="word", state="disabled")
-    logbox.grid(row=8, column=0, columnspan=3, sticky="nsew", padx=12, pady=8)
     def log(message):
         events.put(("log", message))
-    def worker(args, do_sync):
+
+    def remember():
         try:
-            result = start_bridge(*args, log, sync=do_sync)
-            events.put(("ready", result))
-        except Exception as exc:
-            events.put(("error", str(exc)))
+            save_settings(folder.get().strip(), console.get().strip(), user, True)
+        except OSError as exc:
+            log("Could not save folder and IP: " + str(exc))
+
+    def friendly(exc):
+        if isinstance(exc, BridgeError):
+            return str(exc)
+        if isinstance(exc, ValueError):
+            return str(exc)
+        return "The bridge stopped; see the log below for the exact error."
+
+    def choose():
+        initial = folder.get().strip()
+        path = filedialog.askdirectory(initialdir=initial if Path(initial).is_dir() else None)
+        if path:
+            folder.set(path)
+            probe_games()
+
+    def probe_games():
+        raw = folder.get().strip()
+        generation[0] += 1
+        mine = generation[0]
+        games_list.delete(0, "end")
+        found_text.set("Games found: 0")
+        remember()
+        if not raw:
+            status.set("Choose the folder that holds your Xbox 360 games.")
+            return
+        if not Path(raw).expanduser().is_dir():
+            status.set("The game folder is gone; choose the folder that holds your games again.")
+            return
+        probing[0] = True
+        start_button.configure(state="disabled")
+        status.set("Looking for games in that folder...")
+        def worker():
+            try:
+                tiles = list_games([raw], default_cache(), log)
+                events.put(("scan_done", (mine, raw, [t.name for t in tiles])))
+            except Exception as exc:
+                events.put(("scan_error", (mine, raw, friendly(exc))))
+        threading.Thread(target=worker, daemon=True).start()
+
     def start():
-        if busy[0] or server[0]:
+        if busy[0] or server[0] or probing[0]:
             return
         raw_folder = folder.get().strip()
         raw_console = console.get().strip()
         if not raw_folder or not raw_console:
-            status.set("Enter the game folder and Xbox IP.")
+            status.set("Choose the folder that holds your games and enter the Xbox private IP.")
+            return
+        if not Path(raw_folder).expanduser().is_dir():
+            status.set("The game folder is gone; choose the folder that holds your games again.")
             return
         try:
-            if not Path(raw_folder).expanduser().is_dir():
-                raise ValueError("Game folder not found: " + raw_folder)
             checked_console = lan_address(raw_console)
         except ValueError as exc:
             status.set(str(exc))
-            log(str(exc))
             return
-        folder.set(raw_folder)
         console.set(checked_console)
-        args = ([raw_folder], checked_console, user.get(), password.get(), default_cache())
-        try:
-            save_settings(raw_folder, checked_console, user.get(), sync.get())
-        except OSError as exc:
-            log("Could not save non-secret preferences: " + str(exc))
+        remember()
+        password_value = password.get() or DEFAULT_FTP_PASSWORD
+        args = ([raw_folder], checked_console, user, password_value, default_cache())
         busy[0] = True
-        start_button.configure(state="disabled")
-        status.set("Scanning and syncing…")
-        threading.Thread(target=worker, args=(args, sync.get()), daemon=True).start()
+        start_button.configure(text="Starting...", state="disabled")
+        status.set("Looking for games and contacting the Xbox...")
+        def worker():
+            try:
+                events.put(("ready", start_bridge(*args, log, sync=True,
+                    on_tiles=lambda names: events.put(("games", names)))))
+            except Exception as exc:
+                events.put(("error", friendly(exc)))
+        threading.Thread(target=worker, daemon=True).start()
+
     def stop():
         if server[0]:
             server[0].stop()
             server[0] = None
-        stop_button.configure(state="disabled")
-        start_button.configure(state="normal")
-        status.set("Server stopped.")
-    start_button = ttk.Button(root, text="Start & Sync", command=start)
-    start_button.grid(row=6, column=1, sticky="ew", padx=6)
-    stop_button = ttk.Button(root, text="Stop", command=stop, state="disabled")
-    stop_button.grid(row=6, column=2, sticky="ew", padx=12)
-    ttk.Label(root, textvariable=status).grid(row=7, column=0, columnspan=3, sticky="w", padx=12, pady=6)
+        connected[0] = False
+        busy[0] = False
+        start_button.configure(text="Start", state="normal")
+        status.set("Server stopped. Press Start to run it again.")
+
+    def start_or_stop():
+        if server[0]:
+            stop()
+        else:
+            start()
+
+    def watch_connection(elapsed=0):
+        if not server[0]:
+            return
+        if getattr(server[0], "accepted_count", 0) > 0:
+            if not connected[0]:
+                connected[0] = True
+                status.set("Xbox connected; keep this window open while you play.")
+            root.after(2000, watch_connection, elapsed + 2)
+            return
+        if elapsed >= 15 and not connected[0]:
+            status.set("No game has connected yet; if the Xbox times out, allow Python on Private networks in Windows Firewall and check the Xbox IP.")
+        root.after(2000, watch_connection, elapsed + 2)
+
+    ttk.Label(root, text="Games folder").grid(row=0, column=0, sticky="w", padx=12, pady=8)
+    folder_entry = ttk.Entry(root, textvariable=folder)
+    folder_entry.grid(row=0, column=1, sticky="ew", padx=5)
+    ttk.Button(root, text="Browse", command=choose).grid(row=0, column=2, padx=12)
+    ttk.Label(root, text="Xbox IP").grid(row=1, column=0, sticky="w", padx=12, pady=8)
+    ttk.Entry(root, textvariable=console).grid(row=1, column=1, columnspan=2, sticky="ew", padx=12)
+    ttk.Label(root, text="Xbox FTP password").grid(row=2, column=0, sticky="w", padx=12, pady=8)
+    ttk.Entry(root, textvariable=password, show="*").grid(row=2, column=1, columnspan=2, sticky="ew", padx=12)
+    ttk.Label(root, text="Leave the password empty for the default xboxftp.",
+              foreground="#555555").grid(row=3, column=1, columnspan=2, sticky="w", padx=12)
+    ttk.Label(root, textvariable=found_text).grid(row=4, column=0, columnspan=3, sticky="w", padx=12, pady=(10, 2))
+    games_frame = ttk.Frame(root)
+    games_frame.grid(row=5, column=0, columnspan=3, sticky="nsew", padx=12)
+    games_frame.columnconfigure(0, weight=1)
+    root.rowconfigure(5, weight=1)
+    games_list = tk.Listbox(games_frame, height=8, activestyle="none")
+    games_list.grid(row=0, column=0, sticky="nsew")
+    games_scroll = ttk.Scrollbar(games_frame, orient="vertical", command=games_list.yview)
+    games_scroll.grid(row=0, column=1, sticky="ns")
+    games_list.configure(yscrollcommand=games_scroll.set)
+    status_label = ttk.Label(root, textvariable=status, wraplength=580)
+    status_label.grid(row=6, column=0, columnspan=3, sticky="w", padx=12, pady=8)
+    start_button = ttk.Button(root, text="Start", command=start_or_stop)
+    start_button.grid(row=7, column=1, sticky="ew", padx=12, pady=(0, 8))
+    logbox = tk.Text(root, height=5, wrap="word", state="disabled")
+    logbox.grid(row=8, column=0, columnspan=3, sticky="nsew", padx=12, pady=(0, 10))
+
+    folder_entry.bind("<Return>", lambda event: probe_games())
+
     def pump():
         while True:
             try:
                 event, value = events.get_nowait()
             except queue.Empty:
                 break
-            if event == "ready":
+            if event == "scan_done":
+                mine, raw, names = value
+                if mine != generation[0] or raw != folder.get().strip():
+                    continue
+                probing[0] = False
+                if not server[0] and not busy[0]:
+                    start_button.configure(state="normal")
+                games_list.delete(0, "end")
+                for name in names:
+                    games_list.insert("end", name)
+                found_text.set("Games found: %d" % len(names))
+                if names:
+                    if not server[0] and not busy[0]:
+                        if console.get().strip():
+                            status.set("Found %d game(s). Press Start." % len(names))
+                        else:
+                            status.set("Found %d game(s). Enter the Xbox IP and press Start." % len(names))
+                else:
+                    status.set("No Xbox 360 ISO files or game folders were found; pick the folder that holds your games.")
+            elif event == "scan_error":
+                mine, raw, message = value
+                if mine != generation[0] or raw != folder.get().strip():
+                    continue
+                probing[0] = False
+                if not server[0] and not busy[0]:
+                    start_button.configure(state="normal")
+                status.set(message)
+                logbox.configure(state="normal")
+                logbox.insert("end", message + "\n")
+                logbox.configure(state="disabled")
+            elif event == "games":
+                games_list.delete(0, "end")
+                for name in value:
+                    games_list.insert("end", name)
+                found_text.set("Games found: %d" % len(value))
+            elif event == "ready":
                 server[0] = value
                 busy[0] = False
-                stop_button.configure(state="normal")
-                status.set("Serving games – leave this window open.")
-            else:
-                if event == "error":
-                    busy[0] = False
-                    start_button.configure(state="normal")
-                    status.set("Could not start; see log.")
+                probing[0] = False
+                connected[0] = False
+                start_button.configure(text="Stop", state="normal")
+                status.set("Server is running; on the Xbox, open Omni360 and launch a game.")
+                root.after(2000, watch_connection)
+            elif event == "error":
+                busy[0] = False
+                start_button.configure(text="Start", state="normal")
+                status.set(value)
+                logbox.configure(state="normal")
+                logbox.insert("end", value + "\n")
+                logbox.configure(state="disabled")
+            elif event == "log":
                 logbox.configure(state="normal")
                 logbox.insert("end", str(value) + "\n")
                 logbox.see("end")
                 logbox.configure(state="disabled")
         root.after(120, pump)
+
     def close():
-        if busy[0]:
-            status.set("Wait for the current sync to finish before closing.")
+        if busy[0] or probing[0]:
+            status.set("Wait for the current check to finish before closing.")
             return
         if server[0]:
             server[0].stop()
         root.destroy()
+
     root.protocol("WM_DELETE_WINDOW", close)
     root.after(120, pump)
+    if folder.get().strip():
+        probe_games()
+    elif console.get().strip():
+        status.set("Choose the folder that holds your Xbox 360 games.")
     root.mainloop()
 
 def main():
@@ -437,7 +619,7 @@ def main():
     parser.add_argument("--version", action="version", version=VERSION)
     parser.add_argument("--root", action="append", help="game folder; repeat for multiple roots")
     parser.add_argument("--console", help="private LAN IPv4 address of your Xbox")
-    parser.add_argument("--ftp-user", default="xboxftp")
+    parser.add_argument("--ftp-user", default=DEFAULT_FTP_USER)
     parser.add_argument("--serve-only", action="store_true", help="do not sync existing tiles")
     parser.add_argument("--netiso-source", help="app folder of the pinned upstream source (optional offline mode)")
     args = parser.parse_args()
@@ -446,9 +628,15 @@ def main():
         return
     if not args.root or not args.console:
         parser.error("--root and --console are both required")
-    password = "" if args.serve_only else getpass.getpass("Omni360 FTP password: ")
-    server = start_bridge(args.root, args.console, args.ftp_user, password, default_cache(),
-                          print, sync=not args.serve_only, source=args.netiso_source)
+    password = ""
+    if not args.serve_only:
+        password = getpass.getpass("Omni360 FTP password (default xboxftp): ") or DEFAULT_FTP_PASSWORD
+    try:
+        server = start_bridge(args.root, args.console, args.ftp_user, password, default_cache(),
+                              print, sync=not args.serve_only, source=args.netiso_source)
+    except (BridgeError, ValueError, RuntimeError) as exc:
+        print("ERROR: " + str(exc))
+        sys.exit(1)
     try:
         threading.Event().wait()
     except KeyboardInterrupt:

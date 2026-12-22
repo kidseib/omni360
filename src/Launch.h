@@ -21,6 +21,9 @@ namespace OmniPlugins { struct PluginState; }
 void ConfigureLaunchPlugins(const OmniPlugins::PluginState &state);
 bool IsPluginManagedGame(const InstalledGame &game);
 const char *PluginLaunchBlockReason(const InstalledGame &game);
+// Same preflight for a file path, so the Files browser and app launch cannot
+// bypass the provider guard for an executable inside a managed folder.
+const char *PluginLaunchBlockReasonForPath(const char *file);
 
 // An app from settings.txt's "app:" lines: an .xex or .xbe file, or a
 // package (XeXMenu is one), started as a library game's would be.

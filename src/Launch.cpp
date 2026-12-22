@@ -232,6 +232,44 @@ const char *PluginLaunchBlockReason(const InstalledGame &game)
     return plan.action == OmniPlugins::BlockLaunch ? plan.reason : NULL;
 }
 
+// The folder that holds a file path, for the provider preflight below.
+static bool ParentFolderOfFile(const char *file, char *out, size_t outSize)
+{
+    if (!file || !out || outSize < 8)
+        return false;
+    out[0] = '\0';
+    const char *slash = strrchr(file, '\\');
+    if (!slash || slash == file)
+        return false;
+    const size_t len = (size_t)(slash - file);
+    // Need "D:\X" at least: a root folder is not a game folder.
+    if (len < 4 || len >= outSize || file[len - 1] == ':')
+        return false;
+    memcpy(out, file, len);
+    out[len] = '\0';
+    return true;
+}
+
+static OmniPlugins::LaunchPlan PreparePathPluginLaunch(const char *file)
+{
+    char folder[OmniPlugins::PathCapacity];
+    if (!ParentFolderOfFile(file, folder, sizeof(folder)))
+        return OmniPlugins::EmptyPlan();
+    const OmniPlugins::Request request = { folder };
+    const OmniPlugins::Services services = { IsFile };
+    return OmniPlugins::ResolveBuiltInLaunch(request, services, g_pluginState);
+}
+
+const char *PluginLaunchBlockReasonForPath(const char *file)
+{
+    const OmniPlugins::LaunchPlan plan = PreparePathPluginLaunch(file);
+    if (plan.action == OmniPlugins::BlockLaunch)
+        return plan.reason;
+    if (plan.action == OmniPlugins::LaunchDefaultXex && strcmp(file, plan.executable) != 0)
+        return "NetISO tile can only start through its default.xex launcher.";
+    return NULL;
+}
+
 void LaunchInstalledGame(const InstalledGame &game)
 {
     if (IsIndieGame(INDIE_GAMES_TITLE_ID, game.contentType) && !game.folder)
@@ -304,6 +342,32 @@ void LaunchApp(const char *path)
 {
     if (EndsWith(path, ".xex") || EndsWith(path, ".xbe"))
     {
+        // A program inside a provider-managed folder (Hdd1:\NetISO tiles)
+        // follows the same guard as a library launch, so Files and the app
+        // launcher cannot start a tile while its plugin is disabled.
+        const OmniPlugins::LaunchPlan plan = PreparePathPluginLaunch(path);
+        if (plan.action == OmniPlugins::BlockLaunch)
+        {
+            dprintf("[launch] plugin %s blocked launch: %s\n",
+                    plan.provider ? plan.provider : "unknown",
+                    plan.reason ? plan.reason : "unknown reason");
+            LogFlush();
+            return;
+        }
+        if (plan.action == OmniPlugins::LaunchDefaultXex)
+        {
+            if (strcmp(path, plan.executable) != 0)
+            {
+                dprintf("[launch] plugin %s blocked launch: %s is not the tile launcher\n",
+                        plan.provider ? plan.provider : "unknown", path);
+                LogFlush();
+                return;
+            }
+            dprintf("[launch] provider %s: %s\n", plan.provider, plan.executable);
+            LaunchByDriveName(plan.executable);
+            LaunchExecutable(plan.executable);
+            return;
+        }
         // An app like RetroArch is a launcher that starts its cores through
         // game:\ - which went back to the stock dashboard when it was started
         // by its device's path. By its drive's name first, then that.

@@ -1,4 +1,4 @@
-# Omni NetISO 0.1.0-preview
+# Omni NetISO 0.2.0-preview
 
 **PC bridge preview; not a complete console release.** A private LAN utility for making your own Xbox 360 ISO images and extracted game folders appear in Omni360 as existing NetISO launcher tiles. The full game stays on the PC, NAS-mounted drive or server. It reuses the existing NetISO Manager launcher and streaming protocol rather than reimplementing the disc driver.
 
@@ -6,10 +6,12 @@
 
 1. Install Python 3.10+ from [python.org](https://www.python.org/downloads/windows/) with tkinter (the normal Windows installer includes it).
 2. Save [OmniNetISO.py](OmniNetISO.py) and [START-OMNI-NETISO.cmd](START-OMNI-NETISO.cmd) into the same folder, then double-click the CMD. The GUI also starts by opening the Python script with Python.
-3. Choose the folder containing your personally owned game backups. It can be a local disk or a mapped NAS drive. Subfolders are scanned.
-4. Enter your Xbox's private IPv4 address. Open Omni360 and enable its FTP server in Settings; enter the FTP credentials shown/configured there.
-5. Click **Start & Sync**. The bridge checks that the folder exists and that the Xbox address is a private LAN IPv4 address before it starts. On first start, it downloads the independently maintained NetISO Manager source modules and existing launcher from a pinned GitHub revision, verifying each file before use. It sends only the small launcher and configuration for each title to `Hdd1:\NetISO`. Folder, IP and FTP username are saved locally; passwords are not saved. The default FTP username and password in Omni360 are both `xboxftp` unless changed in `settings.txt`.
-6. In Omni360, add `Hdd1:\NetISO` as a library scan folder and rescan. Keep the bridge open while playing.
+3. Click **Browse** and pick the folder that holds your personally owned game backups (a local disk or mapped NAS drive). The bridge scans only that folder, including its subfolders, and lists the games it found.
+4. Enter your Xbox's private IPv4 address once, for example `192.168.1.50`. The folder and IP are remembered between runs; the password is never saved.
+5. Leave **Xbox FTP password** empty for the default `xboxftp`, or type the password set in Omni360 Settings. Press **Start**.
+6. The bridge checks that the folder exists and that the Xbox address is a private LAN IPv4 address. On first use it downloads the independently maintained NetISO Manager source modules and existing launcher from a pinned GitHub revision, verifying each file before use. It sends only the small launcher and configuration for each title to `Hdd1:\NetISO`. In Omni360, add `Hdd1:\NetISO` as a library scan folder and rescan. Keep the bridge open while playing (the single button changes to **Stop**).
+
+The window has only these fields: **Games folder** (with **Browse**), **Xbox IP**, **Xbox FTP password**, the list of games found, one status line, and one **Start** / **Stop** button. It shows a plain sentence with the next step when something is wrong: the saved folder is gone, the address is not private, the Xbox does not answer, the FTP connection or login is refused, port 4323 is busy, the NetISO files cannot be downloaded, or no game has connected yet (which usually means Windows Firewall on the PC needs Python allowed on Private networks).
 
 You must **already have a compatible, working NetISO console driver configured to the PC's IP**. The bridge displays the PC address to use. Refer to the separate [NetISO Manager project](https://github.com/HB-Agadir/NetISO-Manager) for its driver requirements and documentation. Do not install its plugin blindly on a new softmod or overwrite existing DashLaunch slots. This branch does not install or redistribute the driver, write `launch.ini`, touch Aurora's database, or change firewall settings. If Windows asks about firewall access, use only the private network, not public networks; do not forward port 4323 on your router. FTP sends its password unencrypted, so use your trusted LAN only.
 
@@ -37,6 +39,6 @@ Repeat `--root` for multiple folders. The program asks for the FTP password with
 - Binds the server to the local interface used to reach the selected Xbox and accepts connections from that IP only.
 - Never deletes existing folders or overwrites an existing launcher. Conflicting files are skipped; stale tiles remain on the Xbox and do not launch games not served by the current catalog. A partial verified temporary launcher can resume on the next sync. Invalid or ambiguous folders require manual review.
 - Reads game data on the PC as the console requests it; not remote video streaming. No independent native NAS/SMB driver on the Xbox.
-- 11 desktop tests: 10 bridge tests (including a check that saved preferences never contain a password) and 1 protocol integration test that runs when `NETISO_TEST_SOURCE` points at the pinned upstream `app` folder. The integration test uses real pinned upstream modules, synthetic game metadata, stamped XEX generation, simulated Omni360 FTP, and a real localhost NetISO mount and disc read. The Windows GUI and physical Xbox have not been tested. Do not treat the synthetic XEX as a playable title.
+- 13 desktop tests: 12 bridge tests (including checks that saved preferences never contain a password and that FTP failures give plain messages) and 1 protocol integration test that runs when `NETISO_TEST_SOURCE` points at the pinned upstream `app` folder. The integration test uses real pinned upstream modules, synthetic game metadata, stamped XEX generation, simulated Omni360 FTP, and a real localhost NetISO mount and disc read. The Windows GUI was only smoke-tested with a synthetic game folder; **Start** was not pressed and no physical Xbox has been tested. Do not treat the synthetic XEX as a playable title.
 
 Run the desktop tests with `python -m unittest -v test_bridge` from this folder. For the protocol integration test, set the environment variable `NETISO_TEST_SOURCE` to the pinned upstream source app folder. The dependency revision and file hashes are recorded in the Python source. The source remains AGPL-3.0; upstream NetISO Manager remains GPL-3.0.
