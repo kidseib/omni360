@@ -2,11 +2,13 @@
 # No install, FTP deploy, launch, or console connection.
 [CmdletBinding()]
 param(
-    [string]$RepoPath = (Split-Path -Parent $PSScriptRoot),
+    [string]$RepoPath = "",
     [string]$MSBuildPath = "$env:WINDIR\Microsoft.NET\Framework\v4.0.30319\MSBuild.exe",
     [string]$OutputDirectory = ""
 )
 $ErrorActionPreference = 'Stop'
+# $PSScriptRoot is empty in a param() default under Windows PowerShell 5.1.
+if (-not $RepoPath) { $RepoPath = Split-Path -Parent $PSScriptRoot }
 $repo = (Resolve-Path $RepoPath).Path
 if (-not (Test-Path $MSBuildPath -PathType Leaf)) { throw "Install authorized VS2010/MSBuild 4.0 and integrated Xbox 360 XDK, or pass -MSBuildPath." }
 if (-not (Test-Path (Join-Path $repo "Omni360.sln"))) { throw "RepoPath must point at the Omni360 checkout." }
