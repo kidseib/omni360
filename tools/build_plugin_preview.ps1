@@ -188,6 +188,13 @@ try {
     $log = Join-Path $out 'build.log'
     $env:XEDK = $xdkRoot
     $env:VCTargetsPath = $vcRoot
+    # XDK tools (bundler, imagexex and others) live in bin\win32; add them
+    # like the XDK environment script does so custom build steps find them.
+    foreach ($xdkBin in @((Join-Path $xdkRoot 'bin\win32'), (Join-Path $xdkRoot 'bin'), (Join-Path $xdkRoot 'bin\x64'))) {
+        if (Test-Path -LiteralPath $xdkBin -PathType Container) {
+            $env:PATH = $xdkBin + ';' + $env:PATH
+        }
+    }
     Write-Host "Building $sha via MSBuild (no deploy)..."
     $msbuildArgs = @(
         (Join-Path $repo 'Omni360.sln'),
