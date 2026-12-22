@@ -317,6 +317,7 @@
     </ImageXex>
     <Deploy>
       <DeploymentType>CopyToHardDrive</DeploymentType>
+      <ExcludedFromBuild>true</ExcludedFromBuild>
       <Progress>true</Progress>
       <ForceCopy>true</ForceCopy>
     </Deploy>
