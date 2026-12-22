@@ -27,6 +27,7 @@ end-to-end on real hardware against a real 27-game library.
 #include "FolderGames.h"
 #include "ScanProgress.h" // a library read's progress, issue #21
 #include "Launch.h"
+#include "../plugins/PluginRegistry.h"
 #include "Trainers.h" // the cheat picker
 #include "LibraryCache.h"
 #include "Recents.h"
@@ -4207,6 +4208,40 @@ static bool SetSettingsValue(const char *key, const char *value)
     return CommitSettings(contents);
 }
 
+static OmniPlugins::PluginState g_pluginSettings;
+
+static void ApplyPluginSettings()
+{
+    const OmniPlugins::PluginDescriptor *d = OmniPlugins::BuiltInPlugins();
+    for (int i = 0; i < OmniPlugins::BuiltinPluginCount; ++i)
+    {
+        char value[32];
+        GetSettingsShort(d[i].settingKey, value, sizeof(value));
+        OmniPlugins::SetEnabled(g_pluginSettings, i, value);
+    }
+    ConfigureLaunchPlugins(g_pluginSettings);
+}
+
+static void ToggleBuiltInPlugin(int index)
+{
+    if (index < 0 || index >= OmniPlugins::BuiltinPluginCount) return;
+    const OmniPlugins::PluginDescriptor &d = OmniPlugins::BuiltInPlugins()[index];
+    if (SetSettingsValue(d.settingKey, g_pluginSettings.enabled[index] ? "off" : "yes"))
+        ApplyPluginSettings();
+    else
+        ShowMessageUI("Plugin setting not saved", "Could not write settings.txt.", NULL);
+}
+
+static void RunBuiltInPluginTest(int index)
+{
+    if (index < 0 || index >= OmniPlugins::BuiltinPluginCount) return;
+    const OmniPlugins::PluginDescriptor &d = OmniPlugins::BuiltInPlugins()[index];
+    const OmniPlugins::DiagnosticResult result =
+        OmniPlugins::RunDiagnostic(d, g_pluginSettings.enabled[index]);
+    dprintf("[plugins] %s diagnostic: %s\n", d.id, result.passed ? "PASS" : "FAIL");
+    ShowMessageUI(d.name, result.message, NULL);
+}
+
 // Tidies a typed folder path into the form the library scan expects: no
 // surrounding spaces, backslashes rather than forward slashes, and no trailing
 // backslash, since the scan appends its own separator. Returns false if what
@@ -7581,7 +7616,9 @@ enum SettingsRow
     SETTINGS_ROW_EDIT_HOME,    // goes to Home and edits it
     SETTINGS_ROW_CREDITS,        // where the Store's details and art come from
     SETTINGS_ROW_RUN_SETUP,      // first setup, from the start
-    SETTINGS_ROW_POWER_ON        // launch.ini's Default= set to Omni360, or back
+    SETTINGS_ROW_POWER_ON,       // launch.ini's Default= set to Omni360, or back
+    SETTINGS_ROW_PLUGIN_TOGGLE,
+    SETTINGS_ROW_PLUGIN_DIAGNOSTIC
 };
 
 // Rescans with the library folders now in settings.txt.
@@ -17101,10 +17138,11 @@ enum SettingsSection
     SETTINGS_SECTION_STORAGE,
     SETTINGS_SECTION_LANGUAGE,
     SETTINGS_SECTION_ABOUT,
+    SETTINGS_SECTION_PLUGINS,
     SETTINGS_SECTION_COUNT
 };
 
-static const StringId kSettingsSectionIds[SETTINGS_SECTION_COUNT] =
+static const StringId kSettingsSectionIds[SETTINGS_SECTION_COUNT - 1] =
 {
     STR_SETTINGS_GENERAL,
     STR_SETTINGS_PERSONALIZE,
@@ -18020,6 +18058,24 @@ static void BuildSettingsPage(SettingsPage &page, const Library &lib, const char
         }
     }
 
+    if (page.section == SETTINGS_SECTION_PLUGINS)
+    {
+        AddSettingsRow(page, SETTINGS_VIEW_HEADING, "Source-level Plugin SDK v1");
+        const OmniPlugins::PluginDescriptor *plugins = OmniPlugins::BuiltInPlugins();
+        for (int i = 0; i < OmniPlugins::BuiltinPluginCount; ++i)
+        {
+            const OmniPlugins::PluginDescriptor &p = plugins[i];
+            if (!OmniPlugins::ValidDescriptor(p)) continue;
+            SettingsRowView &row = AddSettingsRow(page, SETTINGS_VIEW_LINE, p.name);
+            page.args[page.count - 1] = i;
+            row.help = p.description;
+            AddSettingsControl(page, SETTINGS_CONTROL_CHECK, NULL, SETTINGS_ROW_PLUGIN_TOGGLE, p.description);
+            page.rows[page.count - 1].controls[0].on = g_pluginSettings.enabled[i];
+            if (g_pluginSettings.enabled[i] && p.diagnostic)
+                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Run test", SETTINGS_ROW_PLUGIN_DIAGNOSTIC, p.description);
+        }
+    }
+
     if (page.section == SETTINGS_SECTION_ABOUT)
     {
         // The version, and whether there's a newer one.
@@ -18390,6 +18446,8 @@ static SettingsOutcome RunSettingsRow(SettingsRow row, int arg, Library &lib, ch
 
     switch (row)
     {
+    case SETTINGS_ROW_PLUGIN_TOGGLE: ToggleBuiltInPlugin(arg); break;
+    case SETTINGS_ROW_PLUGIN_DIAGNOSTIC: RunBuiltInPluginTest(arg); break;
     case SETTINGS_ROW_GAMES_FOLDER: ChangeGamesFolder(lib, gamesPath, gamesPathSize, outcome); break;
     case SETTINGS_ROW_ADDONS_DRIVE: ChangeAddOnsDrive(lib, gamesPath, outcome); break;
     case SETTINGS_ROW_OG_INSTALL:   ChangeOgInstallFolder(lib, gamesPath, outcome); break;
@@ -22037,7 +22095,13 @@ static void PlayLibraryGame(const InstalledGame &listed)
         return;
     if (game.contentType == GOD_CONTENT_XBOX_ORIGINAL && !XboxEmulatorReady(game.titleId))
         return;
-    if (!ConfirmTrainerLaunch(game))
+    const char *pluginBlocked = PluginLaunchBlockReason(game);
+    if (pluginBlocked)
+    {
+        ShowMessageUI("Plugin launch blocked", pluginBlocked, NULL);
+        return;
+    }
+    if (!IsPluginManagedGame(game) && !ConfirmTrainerLaunch(game))
         return;
     if (!ConfirmLeaving())
         return;
@@ -23920,7 +23984,7 @@ static void PublishSidebar(const Shell &shell, const Library &lib)
 
     // Settings lists its sections in the pages' place.
     for (int s = 0; s < SETTINGS_SECTION_COUNT; ++s)
-        kSettingsSectionNames[s] = Tr(kSettingsSectionIds[s]);
+        kSettingsSectionNames[s] = s == SETTINGS_SECTION_PLUGINS ? "Plugins" : Tr(kSettingsSectionIds[s]);
     sidebar.sections = kSettingsSectionNames;
     sidebar.sectionCount = shell.page == SHELL_PAGE_SETTINGS ? SETTINGS_SECTION_COUNT : 0;
     sidebar.section = shell.settings.section;
@@ -35435,6 +35499,7 @@ int main()
     const bool justTurnedOn = ConsoleJustTurnedOn();
 
     const bool firstStart = WriteNewUserDefaults();
+    ApplyPluginSettings();
     g_coversHeld = SetupHoldsCovers(firstStart);
 
     // The network stack, kept up for the session, and the network as the app

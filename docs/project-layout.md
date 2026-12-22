@@ -107,3 +107,7 @@ Generated output under `Release/`, `Debug/`, `Profile/`, `ipch/` and `Common/Rel
 `game:\Library.cache` is the game list as last scanned, drawn at startup while the drive is read behind it; `game:\Recents.txt` is what Home's row shows. Both can be deleted safely.
 
 DLC and title updates end up in `Content\0000000000000000\{TitleID}\{ContentType}\` (DLC and lowercase `tu...` updates) or `{device}\Cache\` (uppercase `TU_...` updates). A game download is kept in a staging folder of 32 MB pieces, with a note saying what it is, so it can carry on after a restart; the pieces are removed once the game is installed, and a staging folder with no readable note is swept at startup. `game:\QueuedDownloads.txt` holds the Queue's unfinished jobs from one run to the next.
+
+
+## Experimental fork files
+`plugins/sdk/PluginHost.h`, `plugins/sdk/LaunchProvider.h` (C++98 source SDK); `plugins/PluginRegistry.h` (registry); `plugins/diagnostics/` (example); `plugins/netiso/` (adapter and PC bridge); `plugins/tests/` (desktop tests); `tools/build_plugin_preview.ps1` (no-deploy Windows build helper); `docs/dev/LOCAL-AGENT-MISSION.md`, `docs/dev/TEST-ON-XBOX.md` (handoff and hardware checklist).

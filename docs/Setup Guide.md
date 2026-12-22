@@ -280,3 +280,7 @@ This is an experimental fork branch, not an upstream Omni360 release. It needs a
 The PC server and third-party console plugin must already be configured and running. No plugin is installed, no `launch.ini` is edited, and no Aurora database is changed by Omni360's adapter. Do not enable the candidate as your default dashboard before testing. Test on RGH/JTAG first; BadAvatar/XeUnshackle compatibility is not verified. Keep an independent known-good dashboard and a backup of your console configuration. Do not install upstream in-app updates over the experimental copy; future fork builds need their own update channel.
 
 Missing tile files block launch and write a diagnostic to Omni360's log. Server reachability and disc mounting are handled by the existing NetISO launcher, not this SDK; a visible tile does not mean the PC is online. Offline UI, native network browsing, multi-server support and dynamic plugin loading are not implemented.
+
+
+## Experimental fork: plugin preview
+Once a Windows-built candidate exists, run it separately from the normal dashboard. Settings > Plugins lists NetISO and SDK diagnostics; both default off. Enable diagnostics and run its read-only test. For the optional PC bridge and separate driver requirements see `plugins/netiso/pc/README.md` and `docs/dev/TEST-ON-XBOX.md`. Do not blindly alter launch.ini. Xbox hardware tests pending.

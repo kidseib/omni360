@@ -27,7 +27,7 @@ DESCRIPTION : Asks GitHub whether there's a newer release. See UpdateCheck.h.
 // 200 KB): 0.28.0-beta asked for twenty and stopped at 256 KB, and the list
 // outgrew it the day that version came out, so no console could check.
 // tools/trim_old_helpers.sh keeps the list small for those versions.
-#define RELEASES_URL "https://api.github.com/repos/JustGillin/omni360/releases?per_page=10"
+#define RELEASES_URL "https://api.github.com/repos/kidseib/omni360/releases?per_page=10"
 #define REPLY_MAX    (512 * 1024)
 
 static CRITICAL_SECTION g_lock;

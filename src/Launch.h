@@ -16,6 +16,12 @@
 // default.xex or default.xbe.
 void LaunchInstalledGame(const InstalledGame &game);
 
+// Source-level plugin settings and preflight for the library launch UI.
+namespace OmniPlugins { struct PluginState; }
+void ConfigureLaunchPlugins(const OmniPlugins::PluginState &state);
+bool IsPluginManagedGame(const InstalledGame &game);
+const char *PluginLaunchBlockReason(const InstalledGame &game);
+
 // An app from settings.txt's "app:" lines: an .xex or .xbe file, or a
 // package (XeXMenu is one), started as a library game's would be.
 void LaunchApp(const char *path);

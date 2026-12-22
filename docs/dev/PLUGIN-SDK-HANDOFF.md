@@ -27,3 +27,7 @@ g++ -std=c++98 -Wall -Wextra -Werror -pedantic plugins/tests/launch_provider_tes
 ## PC bridge increment
 
 Omni NetISO 0.1.0-preview now lives under `plugins/netiso/pc/`. It uses pinned, verified upstream NetISO Manager components, syncs local launcher tiles through Omni360 FTP without Aurora scripts, and serves the selected console on the private LAN. The 10 PC tests include a real protocol mount/read on loopback with synthetic disc data. Next: Windows GUI smoke test, RGH/JTAG console test (including stock Omni360 scan), then safe BadAvatar/XeUnshackle validation and an authorised XDK build. Do not claim either platform is hardware verified yet.
+
+
+## Plugin host increment
+The next source increment adds a compiled-in descriptor registry, persistent default-off settings, Settings > Plugins, and a read-only SDK diagnostic. Managed NetISO launch guard explicitly blocks when disabled. C++98 provider and host suites passed with ASan/UBSan; all ten PC bridge tests passed. No XEX or physical Xbox verification yet. Follow the [Windows agent mission](LOCAL-AGENT-MISSION.md) and [manual Xbox checklist](TEST-ON-XBOX.md).

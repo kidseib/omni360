@@ -27,7 +27,9 @@ static LaunchPlan Test(const char *path)
 {
     Request request = { path };
     Services services = { TestFile };
-    return ResolveBuiltInLaunch(request, services);
+    PluginState state;
+    SetEnabled(state, PluginNetIso, "yes");
+    return ResolveBuiltInLaunch(request, services, state);
 }
 
 static Decision UnknownDecision(const Request &, const Services &)

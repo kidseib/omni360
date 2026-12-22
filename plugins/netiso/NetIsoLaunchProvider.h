@@ -8,6 +8,14 @@
 
 namespace OmniPlugins
 {
+inline bool ClaimsNetIso(const Request &request)
+{
+    const char *root = "Hdd1:\\NetISO\\";
+    return StartsWithNoCase(request.folder, root) ||
+           (StartsWithNoCase(request.folder, "Hdd1:\\NetISO") &&
+            strlen(request.folder) == strlen(root) - 1);
+}
+
 inline Decision PrepareNetIso(const Request &request, const Services &services)
 {
     const char *root = "Hdd1:\\NetISO\\";

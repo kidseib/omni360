@@ -45,3 +45,7 @@ The Store lists Original Xbox games beyond Microsoft's backwards compatibility l
 ## Experimental launch providers
 
 Folder-game launch now asks a compiled-in provider registry before selecting trainers and executable overrides. Ordinary games continue through the original path. The experimental NetISO provider recognises only direct children of `Hdd1:\NetISO` with a local configuration file and delegates to the existing launcher; neither it nor the registry implements disc streaming. Competing provider claims, invalid paths and absent launchers block launch. The contract lives beside its implementation in the source; it is not a loadable binary ABI.
+
+
+## Experimental fork: compiled-in plugin host
+`plugins/sdk/PluginHost.h` defines v1 descriptor/enable/diagnostic contracts. `plugins/PluginRegistry.h` registers trusted providers. `src/main.cpp` builds the Settings page and persists enable choices; `src/Launch.cpp` enforces claims at library launch, including blocking disabled/malformed NetISO tiles. PC bridge reuses an independently configured driver and launcher, not a new mount driver. Desktop SDK tests pass; console build pending.

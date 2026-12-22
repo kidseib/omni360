@@ -1,0 +1,20 @@
+# Manual Xbox test — Josh
+
+Use this only after the Windows agent provides a freshly built XEX and reports the exact commit and SHA256. This is a preview; keep your working dashboard and softmod files untouched.
+
+## A. Dashboard / plugin SDK first (no NetISO driver needed)
+1. Keep Aurora and your existing Omni install. Back up settings.txt and launch.ini privately. Don't change DashLaunch startup, plugin slots, or BadAvatar files.
+2. Copy the candidate into a new folder such as Hdd1:\Apps\Omni360PluginPreview\Omni360.xex. Launch it manually from your known-good file manager, while your homebrew environment is already active. If it won't launch, stop and report the error; don't make it your default.
+3. Open Settings > Plugins. Expect Network games (NetISO) and SDK diagnostics, both off on fresh settings. Enable SDK diagnostics. Select Run test. Expect PASS and no reboot. Disable it; Run test should no longer be available. Enable it again, exit/relaunch preview, and confirm it stayed enabled.
+4. Launch a known-good local game. Exit normally back to the original dashboard. Reopen preview. Record menu navigation, any freezes, incorrect state and launch behavior.
+5. Leave Network games disabled while validating above. If the candidate hangs, return to your normal dashboard using your established recovery method. On a softmod, a reboot may require rerunning your usual exploit. No firmware updates.
+
+## B. PC bridge (only after compatible driver established)
+NetISO Manager documents RGH/JTAG support; your BadAvatar/XeUnshackle setup is unverified. Stop here if you do not have confirmed working NetISO driver support for your exact environment. Do not add driver slots blindly. Ask for review of the exact configuration first.
+1. On PC start START-OMNI-NETISO.cmd. Choose a folder with one personally owned known-good Xbox 360 backup (ISO or extracted folder); enter Xbox private IPv4 and its Omni FTP login. Use trusted LAN, no router port forward. Start & Sync; keep PC server running.
+2. Once compatible driver is separately configured for the server address, add Hdd1:\NetISO to the preview's game library scan folders and scan. Expect one launcher tile.
+3. With NetISO provider disabled, select that tile from the library. Expect a clear blocked message, no mount. Enable it and retry. Expect a live mount and gameplay directly from the PC disk. Record if title ID, artwork, disc reads and return-to-dashboard work.
+4. After returning to dashboard, stop the PC server; retry, record the launcher/driver failure and recovery. Do not disconnect during a save or force a shutdown merely to test.
+5. Reopen preview and check a local game still works. No deletion or automatic edits of the wider library.
+
+Send the agent or ChatGPT: candidate filename + hash/commit, console model and exact exploit version, PASS/FAIL/NOT TESTED for launch, tab, toggle persistence, diagnostics, local game, tile scan, disabled block, network game boot/gameplay, return, server-off behavior. Photos/video and relevant logs help; redact FTP passwords and personal paths. If the native preview fails, we still have PC/SDK host-test evidence, not a hardware success.

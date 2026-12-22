@@ -202,6 +202,36 @@ static void LaunchIndieGame(const InstalledGame &game)
     dprintf("[launch] the loader refused the XNA launcher\n");
 }
 
+// Settings is the sole owner of persisted plugin switches. Only the
+// synchronous dashboard launch path reads this in-memory snapshot.
+static OmniPlugins::PluginState g_pluginState;
+
+void ConfigureLaunchPlugins(const OmniPlugins::PluginState &state)
+{
+    g_pluginState = state;
+}
+
+bool IsPluginManagedGame(const InstalledGame &game)
+{
+    const OmniPlugins::Request request = { game.packagePath };
+    return game.folder && OmniPlugins::ManagedFolder(
+        request, OmniPlugins::BuiltInPlugins(), OmniPlugins::BuiltinPluginCount);
+}
+
+static OmniPlugins::LaunchPlan PreparePluginLaunch(const InstalledGame &game)
+{
+    if (!game.folder) return OmniPlugins::EmptyPlan();
+    const OmniPlugins::Request request = { game.packagePath };
+    const OmniPlugins::Services services = { IsFile };
+    return OmniPlugins::ResolveBuiltInLaunch(request, services, g_pluginState);
+}
+
+const char *PluginLaunchBlockReason(const InstalledGame &game)
+{
+    const OmniPlugins::LaunchPlan plan = PreparePluginLaunch(game);
+    return plan.action == OmniPlugins::BlockLaunch ? plan.reason : NULL;
+}
+
 void LaunchInstalledGame(const InstalledGame &game)
 {
     if (IsIndieGame(INDIE_GAMES_TITLE_ID, game.contentType) && !game.folder)
@@ -214,9 +244,7 @@ void LaunchInstalledGame(const InstalledGame &game)
     // default.xex with a game-specific executable override.
     if (game.folder)
     {
-        const OmniPlugins::Request request = { game.packagePath };
-        const OmniPlugins::Services services = { IsFile };
-        const OmniPlugins::LaunchPlan plan = OmniPlugins::ResolveBuiltInLaunch(request, services);
+        const OmniPlugins::LaunchPlan plan = PreparePluginLaunch(game);
         if (plan.action == OmniPlugins::BlockLaunch)
         {
             dprintf("[launch] plugin %s blocked launch: %s\n",
