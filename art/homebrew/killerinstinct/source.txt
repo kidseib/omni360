@@ -1,0 +1,3 @@
+Cover: libretro-thumbnails, MAME, the arcade flyer: https://raw.githubusercontent.com/libretro-thumbnails/MAME/master/Named_Boxarts/Killer%20Instinct%20(v1.5d).png
+Wallpaper: LaunchBox Games Database, Killer Instinct 2 (Arcade) - the port runs both (Fanart - Background): https://images.launchbox-app.com/975b98a3-211d-482a-85d0-f667994b82c1.jpg
+Made with: python tools/homebrew_art.py make "<folder>" --box <cover> --wallpaper <wallpaper>

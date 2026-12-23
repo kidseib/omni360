@@ -201,7 +201,7 @@ static bool RepoIsPlain(const char *repo)
 // A folder name: it's joined onto a path, so no separators, drive or '..'.
 static bool FolderIsPlain(const char *folder)
 {
-    return folder[0] != '\0' && folder[0] != '.' && strpbrk(folder, "\/:*?\"<>|") == NULL;
+    return folder[0] != '\0' && folder[0] != '.' && strpbrk(folder, "\\/:*?\"<>|") == NULL;
 }
 
 static void CopyString(const cJSON *item, const char *key, char *out, size_t outSize)
@@ -223,32 +223,70 @@ static unsigned long long ReadNumber(const cJSON *item, const char *key, bool he
     return 0;
 }
 
-// A port's game, from its "game" object. False if it can't be fetched as
-// given: only a zip, only from Internet Archive - the keys go nowhere else.
-static bool ReadPortGame(const cJSON *item, FeaturedHomebrew &hb)
+// One file of a port's game, from one "game" object. False if it can't be
+// fetched as given: only from Internet Archive - the keys go nowhere else.
+static bool ReadPortGameFile(const cJSON *game, PortGameFile &file)
 {
-    const cJSON *game = cJSON_GetObjectItemCaseSensitive(item, "game");
     if (!cJSON_IsObject(game))
         return false;
-    CopyString(item, "unpack", hb.unpack, sizeof(hb.unpack));
-    CopyString(game, "name", hb.gameName, sizeof(hb.gameName));
-    CopyString(game, "url", hb.gameUrl, sizeof(hb.gameUrl));
-    CopyString(game, "take", hb.gameTypes, sizeof(hb.gameTypes));
-    CopyString(game, "save_as", hb.gameSaveAs, sizeof(hb.gameSaveAs));
-    hb.gameSize = (unsigned long)ReadNumber(game, "size", false);
-    hb.gameCrc = (unsigned long)ReadNumber(game, "crc", true);
-    hb.gameZipSize = ReadNumber(game, "zip_size", false);
+    CopyString(game, "url", file.url, sizeof(file.url));
+    CopyString(game, "take", file.types, sizeof(file.types));
+    CopyString(game, "save_as", file.saveAs, sizeof(file.saveAs));
+    file.size = (unsigned long)ReadNumber(game, "size", false);
+    file.crc = (unsigned long)ReadNumber(game, "crc", true);
+    file.zipSize = ReadNumber(game, "zip_size", false);
     // A .zip to take the game from, or the game's file itself - ending in
     // the first type, and saved by save_as's name.
-    const size_t urlLen = strlen(hb.gameUrl);
-    const size_t typeLen = strcspn(hb.gameTypes, ";");
-    const bool zip = urlLen > 4 && _stricmp(hb.gameUrl + urlLen - 4, ".zip") == 0;
-    const bool bare = !zip && hb.gameSaveAs[0] != '\0' && typeLen > 1 && urlLen > typeLen &&
-                      _strnicmp(hb.gameUrl + urlLen - typeLen, hb.gameTypes, typeLen) == 0;
-    return strncmp(hb.gameUrl, "https://archive.org/download/", 29) == 0 && urlLen > 33 && (zip || bare) &&
-           hb.gameTypes[0] == '.' &&
-           (hb.gameSaveAs[0] == '\0' || FolderIsPlain(hb.gameSaveAs)) &&
-           (hb.unpack[0] == '\0' || FolderIsPlain(hb.unpack));
+    const size_t urlLen = strlen(file.url);
+    const size_t typeLen = strcspn(file.types, ";");
+    // A port that reads its game as a zip (a MAME set) takes ".zip": that's
+    // the game's own file, kept as it is, not one to take files out of.
+    const bool zip = urlLen > 4 && _stricmp(file.url + urlLen - 4, ".zip") == 0 &&
+                     !(typeLen == 4 && _strnicmp(file.types, ".zip", 4) == 0);
+    const bool bare = !zip && file.saveAs[0] != '\0' && typeLen > 1 && urlLen > typeLen &&
+                      _strnicmp(file.url + urlLen - typeLen, file.types, typeLen) == 0;
+    // A bare file may go in one folder of the port's ("roms\vf.zip"); what
+    // comes out of a zip lands beside the port.
+    bool savePlain = file.saveAs[0] == '\0' || FolderIsPlain(file.saveAs);
+    const char *slash = strchr(file.saveAs, '\\');
+    if (!savePlain && bare && slash != NULL && slash - file.saveAs < 48)
+    {
+        char folder[48];
+        memcpy(folder, file.saveAs, slash - file.saveAs);
+        folder[slash - file.saveAs] = '\0';
+        savePlain = FolderIsPlain(folder) && FolderIsPlain(slash + 1);
+    }
+    return strncmp(file.url, "https://archive.org/download/", 29) == 0 && urlLen > 33 && (zip || bare) &&
+           file.types[0] == '.' && savePlain;
+}
+
+// A port's game, from its "game": one object, or a list of them for a game
+// of several files (Killer Instinct's zips and discs) - the name is the
+// first's. False if any can't be fetched as given. No "game" is a port that
+// brings its own (Tomb Raider on OpenLara). An app from before lists left a
+// port with one out, rather than fetch only its first file.
+static bool ReadPortGame(const cJSON *item, FeaturedHomebrew &hb)
+{
+    CopyString(item, "unpack", hb.unpack, sizeof(hb.unpack));
+    if (hb.unpack[0] != '\0' && !FolderIsPlain(hb.unpack))
+        return false;
+    const cJSON *game = cJSON_GetObjectItemCaseSensitive(item, "game");
+    hb.gameCount = 0;
+    if (game == NULL)
+        return true;
+    const cJSON *first = cJSON_IsArray(game) ? cJSON_GetArrayItem(game, 0) : game;
+    if (!cJSON_IsObject(first))
+        return false;
+    CopyString(first, "name", hb.gameName, sizeof(hb.gameName));
+    if (!cJSON_IsArray(game))
+        return ReadPortGameFile(game, hb.games[hb.gameCount++]);
+    const cJSON *file = NULL;
+    cJSON_ArrayForEach(file, game)
+    {
+        if (hb.gameCount == PORT_GAME_FILES_MAX || !ReadPortGameFile(file, hb.games[hb.gameCount++]))
+            return false;
+    }
+    return true;
 }
 
 // The file's "homebrew" and "ports" lists - none if it has none, so taking
@@ -256,7 +294,10 @@ static bool ReadPortGame(const cJSON *item, FeaturedHomebrew &hb)
 // same repo and file is kept.
 static void ReadHomebrew(const cJSON *root)
 {
-    FeaturedHomebrew list[FEATURED_HOMEBREW_MAX];
+    // On the heap: the whole list is 128 KB, too much for a thread's stack.
+    FeaturedHomebrew *list = (FeaturedHomebrew *)malloc(FEATURED_HOMEBREW_MAX * sizeof(FeaturedHomebrew));
+    if (list == NULL)
+        return;
     int count = 0;
     static const char *const kLists[2] = { "homebrew", "ports" };
     for (int l = 0; l < 2; ++l)
@@ -281,7 +322,26 @@ static void ReadHomebrew(const cJSON *root)
                       : _stricmp(kind, "emulator") == 0 ? HOMEBREW_KIND_EMULATOR
                       : _stricmp(kind, "homebrew") == 0 ? HOMEBREW_KIND_HOMEBREW
                                                         : HOMEBREW_KIND_APP;
-            if (hb.name[0] == '\0' || hb.asset[0] == '\0' || !RepoIsPlain(hb.repo) || !FolderIsPlain(hb.folder))
+            // A port kept on Internet Archive rather than GitHub: its own
+            // file there, a .zip or .7z, with the version and date the file
+            // gives - so there's no release to ask about.
+            CopyString(item, "url", hb.url, sizeof(hb.url));
+            const size_t urlLen = strlen(hb.url);
+            const bool hosted = ports && urlLen > 33 && strncmp(hb.url, "https://archive.org/download/", 29) == 0 &&
+                                (_stricmp(hb.url + urlLen - 4, ".zip") == 0 || _stricmp(hb.url + urlLen - 3, ".7z") == 0);
+            if (hosted)
+            {
+                CopyString(item, "version", hb.version, sizeof(hb.version));
+                CopyString(item, "date", hb.published, sizeof(hb.published));
+                hb.size = ReadNumber(item, "size", false);
+                hb.release = FEATURED_RELEASE_FOUND;
+            }
+            else
+            {
+                hb.url[0] = '\0';
+            }
+            if (hb.name[0] == '\0' || !FolderIsPlain(hb.folder) ||
+                (!hosted && (hb.asset[0] == '\0' || !RepoIsPlain(hb.repo))))
             {
                 dprintf("[featured] homebrew \"%s\" left out: it needs a name, repo, asset and plain folder\n", hb.name);
                 continue;
@@ -299,7 +359,8 @@ static void ReadHomebrew(const cJSON *root)
     EnterCriticalSection(&g_lock);
     for (int i = 0; i < count; ++i)
     {
-        for (int j = 0; j < g_homebrewCount; ++j)
+        // One on Internet Archive has its release from the file itself.
+        for (int j = 0; j < g_homebrewCount && list[i].repo[0] != '\0'; ++j)
         {
             const FeaturedHomebrew &was = g_homebrew[j];
             if (_stricmp(was.repo, list[i].repo) == 0 && _stricmp(was.asset, list[i].asset) == 0)
@@ -320,6 +381,7 @@ static void ReadHomebrew(const cJSON *root)
         g_homebrewChanges++;
     }
     LeaveCriticalSection(&g_lock);
+    free(list);
 }
 
 // Today's set from the file's text: an event running today, else this week's
@@ -674,10 +736,11 @@ static DWORD WINAPI LookUpEntry(LPVOID)
     if (g_fetchDone != NULL)
         WaitForSingleObject(g_fetchDone, 30 * 1000);
 
-    FeaturedHomebrew list[FEATURED_HOMEBREW_MAX];
+    // On the heap, as ReadHomebrew's.
+    FeaturedHomebrew *list = (FeaturedHomebrew *)malloc(FEATURED_HOMEBREW_MAX * sizeof(FeaturedHomebrew));
     int count = 0;
     EnterCriticalSection(&g_lock);
-    for (int i = 0; i < g_homebrewCount; ++i)
+    for (int i = 0; list != NULL && i < g_homebrewCount; ++i)
     {
         if (g_homebrew[i].release == FEATURED_RELEASE_FOUND || g_homebrew[i].release == FEATURED_RELEASE_NO_FILE)
             continue;
@@ -717,6 +780,7 @@ static DWORD WINAPI LookUpEntry(LPVOID)
     }
     HttpsSessionClose(session);
     free(reply);
+    free(list);
 
     EnterCriticalSection(&g_lock);
     g_lookingUp = false;

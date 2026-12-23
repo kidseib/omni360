@@ -15,6 +15,7 @@ DESCRIPTION : Starting games and other apps. See Launch.h.
 #include "driveMount.h" // mount, for the disc's drive
 #include "Trainers.h"   // StartTrainerFor
 #include "GameInstaller.h" // FolderGameLaunchName
+#include "LibraryCache.h"  // FinishLibraryCacheWrite, before leaving
 #include "GameMarks.h"     // LaunchFileFor, issue #70
 #include "FolderGames.h"   // FolderGameExecutable: a port's own .xex, issue #124
 #include "../plugins/PluginRegistry.h" // source-level launch extensions
@@ -87,6 +88,7 @@ static void LaunchExecutable(const char *path)
     if (!DevicePath(path, device, sizeof(device)))
         return;
     dprintf("[launch] %s\n", device);
+    FinishLibraryCacheWrite(5000);
     LogFlush();
     XLaunchNewImage(device, 0);
     dprintf("[launch] the loader refused %s\n", device);
@@ -104,6 +106,7 @@ static void LaunchPackage(const char *path, const char *xexName)
         return;
     }
     dprintf("[launch] %s, its %s\n", device, xexName);
+    FinishLibraryCacheWrite(5000);
     LogFlush();
     const DWORD result = launch(device, xexName);
     dprintf("[launch] the loader refused %s: %08lX\n", device, result);
@@ -123,6 +126,7 @@ static void LaunchByDriveName(const char *path)
         {
             mount(kDrives[i][0], (char *)kDrives[i][1]);
             dprintf("[launch] %s\n", path);
+            FinishLibraryCacheWrite(5000);
             LogFlush();
             XLaunchNewImage(path, 0);
             dprintf("[launch] the loader refused %s\n", path);
@@ -196,6 +200,7 @@ static void LaunchIndieGame(const InstalledGame &game)
         fclose(which);
     }
     dprintf("[launch] indie game %s, through the XNA launcher\n", data.fileName);
+    FinishLibraryCacheWrite(5000);
     LogFlush();
     launchTitle(XNA_LAUNCHER_PATH, XNA_LAUNCHER_FOLDER, NULL, 0);
     DeleteFileA(indieFile);
@@ -604,6 +609,7 @@ void LaunchDisc(bool original, bool asDisc)
             dprintf("[launch] the disc, through XamLoaderLaunchTitleEx\n");
             // "game:\default.xex" here got "The game couldn't start" - looked
             // for in Omni360's own folder, it seems - so by the device.
+            FinishLibraryCacheWrite(5000);
             LogFlush();
             launchTitle("\\Device\\Cdrom0\\default.xex", "\\Device\\Cdrom0", NULL, 0);
             dprintf("[launch] XamLoaderLaunchTitleEx returned - trying dvd:\\default.xex\n");
@@ -619,6 +625,7 @@ void LaunchDisc(bool original, bool asDisc)
     mount("Dvd:", "\\Device\\Cdrom0");
     const char *exe = original ? "dvd:\\default.xbe" : "dvd:\\default.xex";
     dprintf("[launch] %s\n", exe);
+    FinishLibraryCacheWrite(5000);
     LogFlush();
     XLaunchNewImage(exe, 0);
     dprintf("[launch] the loader refused %s\n", exe);
@@ -627,6 +634,7 @@ void LaunchDisc(bool original, bool asDisc)
 void LaunchXboxDashboard()
 {
     dprintf("[launch] the Xbox Dashboard\n");
+    FinishLibraryCacheWrite(5000);
     LogFlush();
     XLaunchNewImage("\\SystemRoot\\dash.xex", 0);
     dprintf("[launch] the loader refused the Xbox Dashboard\n");
@@ -1095,6 +1103,14 @@ DashLaunchSettingState DashLaunchSetting(const char *key)
                : DASHLAUNCH_SETTING_OFF;
 }
 
+bool LivestrongOn()
+{
+    static int on = -1;
+    if (on < 0)
+        on = DashLaunchSetting("livestrong") == DASHLAUNCH_SETTING_ON ? 1 : 0;
+    return on == 1;
+}
+
 bool DefaultDashboardIsOmni360()
 {
     // Only DashLaunch reads launch.ini. Without it - a console on another
@@ -1341,6 +1357,7 @@ void LaunchAvatarEditor(bool guideHome)
         dprintf("[launch] no Guide plugin (%d): the Avatar Editor will go back to the Xbox Dashboard\n", (int)plugin);
 
     dprintf("[launch] the Avatar Editor\n");
+    FinishLibraryCacheWrite(5000);
     LogFlush();
     const XamLoaderLaunchTitleFn launchTitle = FindLoaderLaunchTitle();
     if (launchTitle != NULL)

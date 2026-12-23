@@ -35,6 +35,7 @@ end-to-end on real hardware against a real 27-game library.
 #include "PngDecode.h" // PngFree, for the achievement pictures
 #include "StorageScan.h" // StartStorageScan, for the Storage page
 #include "UiSound.h"
+#include "MusicPlayer.h"
 #include "Featured.h"
 #include "ThemeStore.h"
 #include "ThemeShare.h"
@@ -109,6 +110,9 @@ extern "C" LONG XexGetProcedureAddress(HANDLE module, DWORD ordinal, PVOID *outA
 #define UPDATE_CHECK_KEY "check-updates: " // "off" stops the check at start
 #define AUTO_UPDATE_KEY "auto-update: "    // "yes" installs one found at start
 #define SOUNDS_KEY "nav-sounds: "         // "off" silences the interface
+#define MUSIC_KEY "music: "               // "on" plays background music; off unless set
+#define MUSIC_TRACK_KEY "music-track: "   // a file name in game:\Music, or "" for all of them, shuffled
+#define MUSIC_VOLUME_KEY "music-volume: " // 10 to 100, in tens; 50 unless set
 #define CASE_BANNER_KEY "case-banner: "   // "off" leaves the banner off 3D cases
 #define HOME_BACKGROUND_KEY "home-background: " // game (unset), solid, gradient or custom
 // With the game's art behind Home: what's there for a game with none - the
@@ -231,16 +235,22 @@ bool CheckGameMounted()
     // empty. (A drive the dashboard formatted as Xbox storage keeps its
     // files inside a container these don't reach.)
     //
+    // The two memory unit slots, for the file manager to browse a memory
+    // unit and copy saves on and off it; a slot with no unit in it reads as
+    // missing, as an empty USB port does.
+    //
     // And the disc drive, for the file manager and FTP to read a disc's
     // files - empty while there's no disc. Launching a disc mounts the same.
-    static const char *const usbDrives[][2] = {
+    static const char *const drives[][2] = {
         { "Usb0:", "\\Device\\Mass0" },
         { "Usb1:", "\\Device\\Mass1" },
         { "Usb2:", "\\Device\\Mass2" },
+        { "Mu0:", "\\Device\\Mu0" },
+        { "Mu1:", "\\Device\\Mu1" },
         { "Dvd:", "\\Device\\Cdrom0" },
     };
-    for (int i = 0; i < (int)(sizeof(usbDrives) / sizeof(usbDrives[0])); ++i)
-        mount(usbDrives[i][0], (char *)usbDrives[i][1]);
+    for (int i = 0; i < (int)(sizeof(drives) / sizeof(drives[0])); ++i)
+        mount(drives[i][0], (char *)drives[i][1]);
 
     return true;
 }
@@ -605,6 +615,60 @@ static bool UiSoundsSetting()
     char value[16];
     GetSettingsPath(SOUNDS_KEY, "yes", value, sizeof(value));
     return _stricmp(value, "off") != 0;
+}
+
+static void GetSettingsShort(const char *key, char *out, size_t outSize);
+
+// Background music: off unless turned on.
+static bool MusicSetting()
+{
+    char value[16];
+    GetSettingsShort(MUSIC_KEY, value, sizeof(value));
+    return _stricmp(value, "on") == 0;
+}
+
+// Its track: a bundled one's id, a file name in Music, or "" for all of
+// them, shuffled - as it is when the track picked has gone from Music since.
+static void MusicTrackSetting(char *out, size_t size)
+{
+    GetSettingsShort(MUSIC_TRACK_KEY, out, size);
+    if (out[0] == '\0')
+        return;
+    int bundledCount = 0;
+    const OmniTrack *bundled = OmniMusic(&bundledCount);
+    for (int i = 0; i < bundledCount; ++i)
+        if (strcmp(bundled[i].id, out) == 0)
+        {
+            if (!OmniTrackHere(bundled[i]))
+                out[0] = '\0'; // a download that's been deleted
+            return;
+        }
+    char path[MAX_PATH];
+    _snprintf(path, sizeof(path), MUSIC_DIR "\\%s", out);
+    path[sizeof(path) - 1] = '\0';
+    if (GetFileAttributesA(path) == (DWORD)-1)
+        out[0] = '\0';
+}
+
+// How loud, 10 to 100 percent in tens.
+static int MusicVolumeSetting()
+{
+    char value[16];
+    GetSettingsShort(MUSIC_VOLUME_KEY, value, sizeof(value));
+    if (value[0] == '\0')
+        return 50;
+    int percent = (atoi(value) + 5) / 10 * 10;
+    if (percent < 10) percent = 10;
+    if (percent > 100) percent = 100;
+    return percent;
+}
+
+// The settings, to the player.
+static void ApplyMusic()
+{
+    char track[128];
+    MusicTrackSetting(track, sizeof(track));
+    SetMusic(MusicSetting(), track, MusicVolumeSetting() / 100.0f);
 }
 
 // Whether Store games install as folder games (default.xex) rather than as
@@ -1881,7 +1945,7 @@ static const char *const kTileColorKeys[UI_TILE_COLOR_COUNT] = { "accent", "dark
 static const char *const kTileColorNames[UI_TILE_COLOR_COUNT] = { "Accent", "Dark",   "Green",  "Blue", "Teal",
                                                                    "Purple", "Red",    "Orange", "Grey" };
 static const char *const kTileIconKeys[UI_NAVICON_COUNT] = { "games", "apps", "homebrew", "emulators", "store",
-                                                           "queue", "settings", "drive", "usb", "folder", "check",
+                                                           "queue", "settings", "drive", "usb", "memory", "folder", "check",
                                                            "keyboard", "file", "disc", "copy", "move", "trash",
                                                            "star", "home", "friends", "messages", "party",
                                                            "trophy", "gamercard", "players", "ticket", "shuffle",
@@ -7007,6 +7071,7 @@ static bool g_coverPrefetchFits = true;
 static void AssignEntryCovers(const Library &lib)
 {
     ClearArtFallbacks();
+    ListCustomCovers(); // one read of the folder for the lot, not ~4 lookups a game
     for (int i = 0; i < lib.count; ++i)
     {
         InstalledGame &game = lib.games[i];
@@ -7037,6 +7102,7 @@ static void AssignEntryCovers(const Library &lib)
         else if (!HasCustomCover(game.titleId))
             game.coverKey = ListedNameCoverKey(game.displayName);
     }
+    ForgetCustomCovers();
 }
 
 // First setup holds the library's covers back until its Import step is
@@ -7050,7 +7116,9 @@ static void RequestLibraryCovers(const Library &lib)
     if (g_coversHeld)
         return;
     static unsigned long titleIds[MAX_INSTALLED_GAMES + 1 + SHELF_COUNT * MAX_SHELF_ITEMS];
+    const double started = ImageTimerMs();
     AssignEntryCovers(lib);
+    const double assigned = ImageTimerMs();
     int n = 0;
     if (g_coverDiscTitleId != 0)
         titleIds[n++] = g_coverDiscTitleId;
@@ -7064,7 +7132,9 @@ static void RequestLibraryCovers(const Library &lib)
             for (int i = 0; i < g_shelves[s].count; ++i)
                 titleIds[n++] = g_shelves[s].coverKeys[i];
     }
+    const double listed = ImageTimerMs();
     NameHomebrewCovers(); // by name, which the cover worker searches xboxunity for
+    const double named = ImageTimerMs();
 
     // All of them when they fit the UI's cover cache, as it always was; for a
     // bigger library, the first that many - the rest are asked for as their
@@ -7076,6 +7146,9 @@ static void RequestLibraryCovers(const Library &lib)
     memcpy(g_coverPrefetch, titleIds, n * sizeof(titleIds[0]));
     g_coverPrefetchCount = n;
     RequestCoverArt(titleIds, n);
+    if (ImageTimerMs() - started > 50.0)
+        dprintf("[timing] library covers: keys %.1f, list %.1f, homebrew names %.1f, handed over %.1f ms\n",
+                assigned - started, listed - assigned, named - listed, ImageTimerMs() - named);
 }
 
 // Covers a tile was drawn without - let go of to make room, or not asked for
@@ -7269,8 +7342,25 @@ static bool InContentTypeFolder(const char *path)
 // How many were kept, at the end of the list.
 static int MergeNewGames(Library &lib, int from, int found);
 
+// A folder game's executable's size, or 0 if it can't be found.
+static unsigned long long FolderExecutableSize(const InstalledGame &game)
+{
+    char exe[600];
+    if (!FolderGameExecutable(game.packagePath, exe, sizeof(exe)))
+        return 0;
+    WIN32_FIND_DATAA found;
+    HANDLE h = FindFirstFileA(exe, &found);
+    if (h == INVALID_HANDLE_VALUE)
+        return 0;
+    FindClose(h);
+    return ((unsigned long long)found.nFileSizeHigh << 32) | found.nFileSizeLow;
+}
+
 // Two copies of a release kept the same way: both packages, or both folder
-// games in folders of the same name.
+// games in folders of the same name whose executables are the same size. A
+// beta in Dev Builds\The Simpsons Game beside the retail game in
+// Games\The Simpsons Game can share its title and media IDs, but not its
+// executable (issue #146): that's two builds, not a copy on another drive.
 static bool KeptTheSameWay(const InstalledGame &a, const InstalledGame &b)
 {
     if (a.folder != b.folder)
@@ -7281,7 +7371,9 @@ static bool KeptTheSameWay(const InstalledGame &a, const InstalledGame &b)
     FolderGameTopFolder(a.packagePath, x, sizeof(x));
     FolderGameTopFolder(b.packagePath, y, sizeof(y));
     const char *xs = strrchr(x, '\\'), *ys = strrchr(y, '\\');
-    return _stricmp(xs != NULL ? xs + 1 : x, ys != NULL ? ys + 1 : y) == 0;
+    if (_stricmp(xs != NULL ? xs + 1 : x, ys != NULL ? ys + 1 : y) != 0)
+        return false;
+    return FolderExecutableSize(a) == FolderExecutableSize(b);
 }
 
 static int MergeNewGames(Library &lib, int from, int found)
@@ -7647,6 +7739,7 @@ enum SettingsRow
     SETTINGS_ROW_KEYS,
     SETTINGS_ROW_REMOVE_KEYS,
     SETTINGS_ROW_UPDATES,      // the version, and what's newer
+    SETTINGS_ROW_RELEASE_NOTES, // the fetched releases and their notes
     SETTINGS_ROW_UPDATES_AT_START, // don't check, check, or install: left and right
     SETTINGS_ROW_LIBRARY_FOLDER, // one of g_folderRows: A opens its menu (depth, remove)
     SETTINGS_ROW_ADD_FOLDER,   // another library folder, typed
@@ -7663,6 +7756,9 @@ enum SettingsRow
     SETTINGS_ROW_PLAY_TIME,    // the Guide plugin counting time played, on or off
     SETTINGS_ROW_TRAINER_MENU, // the in-game trainer menu's button pair: left and right change it
     SETTINGS_ROW_SOUNDS,       // the interface's sounds, on or off
+    SETTINGS_ROW_MUSIC,        // background music, on or off
+    SETTINGS_ROW_MUSIC_TRACK,  // which: A picks a track, all of them, or one from a drive
+    SETTINGS_ROW_MUSIC_VOLUME, // how loud: left and right
     SETTINGS_ROW_STARTUP_ANIMATION, // the logo, the terminal, a video or nothing while starting: left and right step (issue #55); A on Video picks the video
     SETTINGS_ROW_STARTUP_PLAYS,     // the animation every time, or only at power-on: left and right
     SETTINGS_ROW_GAME_PAGE_SIDEBAR, // Games' sidebar beside a game's page, on or off (issue #76)
@@ -8051,6 +8147,16 @@ enum FolderPickResult
 // title ID, when the setting is on and a list knows the game.
 static bool FileFolderLabel(const char *name, char *out, size_t outSize);
 
+// The row icon for a drive alias in a list of drives.
+static int DriveListIcon(const char *drive)
+{
+    if (IsDiscPath(drive))
+        return UI_ICON_DISC;
+    if (IsMemoryUnitPath(drive))
+        return UI_ICON_MEMORY;
+    return _strnicmp(drive, "Usb", 3) == 0 ? UI_ICON_USB : UI_ICON_DRIVE;
+}
+
 // Up a level, remembering the name of the folder - or the drive - left, to
 // put the highlight back on.
 static void GoUpFolder(char *path, size_t pathSize, char *cameFrom, size_t cameFromSize)
@@ -8097,7 +8203,7 @@ static FolderPickResult PickFolderSteps(const char *heading, const char *start, 
             {
                 if (_stricmp(entries[i].name, cameFrom) == 0)
                     focus = count;
-                icons[count] = _strnicmp(entries[i].name, "Usb", 3) == 0 ? UI_ICON_USB : UI_ICON_DRIVE;
+                icons[count] = DriveListIcon(entries[i].name);
                 labels[count] = entries[i].name;
                 notes[count++] = DriveKind(entries[i].name);
             }
@@ -8561,6 +8667,55 @@ static void ShowUpdate()
     InstallUpdateAndRestart(info, false);
 }
 
+// The About page's release notes log: one row per fetched release, newest
+// first, and B returns here after reading one. The same GitHub check that
+// offers a newer version fills the list, so it also holds releases past the
+// one running.
+static void ShowReleaseLog()
+{
+    static UpdateRelease releases[UPDATE_RELEASE_HISTORY_MAX];
+    const int count = GetReleaseHistory(releases, UPDATE_RELEASE_HISTORY_MAX);
+    if (count == 0)
+    {
+        UpdateInfo info;
+        const UpdateState state = GetUpdateState(&info, NULL);
+        if (state == UPDATE_CHECKING)
+        {
+            ShowShellToast(Tr(STR_CHECKING_FOR_UPDATES), Tr(STR_RELEASE_NOTES_CHECKING), UI_TOAST_INFO);
+            return;
+        }
+        if (state == UPDATE_CURRENT || state == UPDATE_AVAILABLE)
+        {
+            ShowMessageUI(Tr(STR_RELEASE_NOTES), Tr(STR_RELEASE_NOTES_EMPTY), NULL);
+            return;
+        }
+        StartUpdateCheck();
+        ShowShellToast(Tr(STR_CHECKING_FOR_UPDATES), Tr(STR_RELEASE_NOTES_CHECKING), UI_TOAST_INFO);
+        return;
+    }
+
+    static char labelsText[UPDATE_RELEASE_HISTORY_MAX][160];
+    static const char *labels[UPDATE_RELEASE_HISTORY_MAX];
+    for (int i = 0; i < count; ++i)
+    {
+        _snprintf(labelsText[i], sizeof(labelsText[i]), "%s",
+                  releases[i].title[0] != '\0' ? releases[i].title : releases[i].version);
+        labelsText[i][sizeof(labelsText[i]) - 1] = '\0';
+        labels[i] = labelsText[i];
+    }
+
+    int focus = 0;
+    for (;;)
+    {
+        const int chosen = ShowAlertListUI(Tr(STR_RELEASE_NOTES), Tr(STR_RELEASE_NOTES_PICK), labels, NULL, count,
+                                           focus, NULL);
+        if (chosen < 0)
+            return;
+        focus = chosen;
+        ShowNotesUI(Tr(STR_RELEASE_NOTES), releases[chosen].title, releases[chosen].notes, UPDATE_RELEASES_PAGE);
+    }
+}
+
 // Downloads and installs info, then restarts into it. automatic: found at
 // start with "Install automatically" on - so no "press A" between, and a
 // failure is a popup that lets the app carry on rather than a message to
@@ -8600,6 +8755,7 @@ static void InstallUpdateAndRestart(const UpdateInfo &info, bool automatic)
     }
 
     dprintf("Restarting into %s\n", xexPath);
+    FinishLibraryCacheWrite(5000);
     LogFlush();
     XLaunchNewImage(xexPath, 0);
 }
@@ -14062,28 +14218,638 @@ static bool AskAndUseTheme(const ThemeEntry &theme, const char *message)
     return true;
 }
 
-// The Themes page: Installed - every theme in Themes, to use or delete - and
-// Store - the Theme Store's, to download, update or use. LB and RB switch.
-static void PickTheme()
+// A on a store theme, from the Theme Store's page for it: says when it needs
+// a newer Omni360, uses it when it's here and current, and otherwise
+// downloads it (or its update) and offers to use it. themes and count are the
+// installed ones, listed again after a download.
+static void GetStoreTheme(const StoreTheme &chosen, ThemeEntry *themes, int *count)
 {
-    enum { TAB_INSTALLED, TAB_STORE, TAB_COUNT };
+    char app[32];
+    ThemeAppVersion(app, sizeof(app));
+    if (chosen.minApp[0] != '\0' && CompareVersions(chosen.minApp, app) > 0)
+    {
+        char message[200];
+        TrFormat(message, sizeof(message), STR_THEME_NEEDS_APP, chosen.minApp);
+        ShowMessageUI(chosen.name, message, NULL);
+        return;
+    }
+    const int installedAt = InstalledStoreTheme(themes, *count, chosen);
+    const bool updating = installedAt >= 0 && strcmp(themes[installedAt].storeVersion, chosen.version) != 0;
+    if (installedAt >= 0 && !updating)
+    {
+        AskAndUseTheme(themes[installedAt], Tr(STR_THEME_USE_HELP));
+        return;
+    }
+    const ThemeEntry was = updating ? themes[installedAt] : ThemeEntry();
+    char folder[64];
+    if (InstallStoreTheme(chosen, updating ? &was : NULL, folder, sizeof(folder)))
+    {
+        *count = ListThemes(themes, MAX_THEMES);
+        ThemeEntry now;
+        if (FindThemeByFolder(themes, *count, folder, &now))
+        {
+            ShowShellToast(Tr(updating ? STR_THEME_UPDATED : STR_THEME_DOWNLOADED), now.name, UI_TOAST_SUCCESS);
+            AskAndUseTheme(now, Tr(STR_THEME_USE_NOW));
+        }
+    }
+}
+
+// "Installed" or "Update" on a store theme's tile, or NULL.
+static const char *StoreThemeBadge(const StoreTheme &t, const ThemeEntry *themes, int count)
+{
+    const int at = InstalledStoreTheme(themes, count, t);
+    if (at < 0)
+        return NULL;
+    return Tr(strcmp(themes[at].storeVersion, t.version) != 0 ? STR_UPDATE : STR_INSTALLED);
+}
+
+// A category's name: ours, translated, for the ones Omni360 knows, else the index's.
+static const char *ThemeCategoryLabel(const char *id, const ThemeCategory *cats, int catCount)
+{
+    static const struct
+    {
+        const char *id;
+        StringId name;
+    } kNames[] = { { "dashboards", STR_THEME_CAT_DASHBOARDS }, { "games", STR_THEME_CAT_GAMES },
+                   { "films-tv", STR_THEME_CAT_FILMS_TV },     { "music", STR_THEME_CAT_MUSIC },
+                   { "anime", STR_THEME_CAT_ANIME },           { "art", STR_THEME_CAT_ART },
+                   { "other", STR_THEME_CAT_OTHER } };
+    for (int i = 0; i < (int)(sizeof(kNames) / sizeof(kNames[0])); ++i)
+        if (strcmp(kNames[i].id, id) == 0)
+            return Tr(kNames[i].name);
+    for (int i = 0; i < catCount; ++i)
+        if (strcmp(cats[i].id, id) == 0)
+            return cats[i].name;
+    return "";
+}
+
+// The filters' names, as ThemePart's bits.
+static const StringId kThemePartNames[THEME_PART_COUNT] = { STR_THEME_HAS_SOUNDS, STR_THEME_HAS_FONT,
+                                                            STR_THEME_HAS_ICONS,  STR_THEME_HAS_BUTTONS,
+                                                            STR_THEME_HAS_WALLPAPER, STR_THEME_HAS_PICTURES };
+static const StringId kThemePartWords[THEME_PART_COUNT] = { STR_THEME_PART_SOUNDS, STR_THEME_PART_FONT,
+                                                            STR_THEME_PART_ICONS,  STR_THEME_PART_BUTTONS,
+                                                            STR_THEME_PART_WALLPAPER, STR_THEME_PART_PICTURES };
+
+// Whether text has what in it, case aside (ASCII).
+static bool HasTextNoCase(const char *text, const char *what)
+{
+    const size_t n = strlen(what);
+    if (n == 0)
+        return true;
+    for (const char *p = text; *p != '\0'; ++p)
+        if (_strnicmp(p, what, n) == 0)
+            return true;
+    return false;
+}
+
+static bool ThemeWorksHere(const StoreTheme &t)
+{
+    char app[32];
+    ThemeAppVersion(app, sizeof(app));
+    return t.minApp[0] == '\0' || CompareVersions(t.minApp, app) <= 0;
+}
+
+// A store theme's own page: its picture, who made it, what it is. A gets it
+// (or its update) or uses it; Y lists more by its author. True if Y was
+// pressed.
+static bool ShowStoreThemePage(const StoreTheme &theme, ThemeEntry *themes, int *count, const ThemeCategory *cats,
+                               int catCount, bool moreByAuthor)
+{
+    char previewNow[220] = "\x01";
+    bool moreBy = false;
+    ResyncUiInput();
+    for (;;)
+    {
+        // Its picture, once it's here.
+        char path[220];
+        if (!ThemeStorePreview(theme, path, sizeof(path)))
+            path[0] = '\0';
+        if (strcmp(path, previewNow) != 0)
+        {
+            UiSetThemePreview(path);
+            strcpy(previewNow, path);
+        }
+
+        const bool works = ThemeWorksHere(theme);
+        const int installedAt = InstalledStoreTheme(themes, *count, theme);
+        const bool update = installedAt >= 0 && strcmp(themes[installedAt].storeVersion, theme.version) != 0;
+
+        const UiInput input = PollUiInput();
+        if (input.pressed & XINPUT_GAMEPAD_B)
+        {
+            PlayUiSound(UI_SOUND_BACK);
+            break;
+        }
+        if ((input.pressed & XINPUT_GAMEPAD_A))
+        {
+            GetStoreTheme(theme, themes, count);
+            ResyncUiInput();
+            continue;
+        }
+        if ((input.pressed & XINPUT_GAMEPAD_Y) && moreByAuthor)
+        {
+            moreBy = true;
+            break;
+        }
+
+        char byLine[96], version[48], size[32] = "", downloads[48], facts[240], includes[200] = "", note[200];
+        char tagsLine[300] = "";
+        TrFormat(byLine, sizeof(byLine), STR_HOMEBREW_BY, theme.author);
+        TrFormat(version, sizeof(version), STR_HOMEBREW_VERSION, theme.version);
+        FormatBytes(theme.size, size, sizeof(size));
+        if (theme.downloads == 1)
+            _snprintf(downloads, sizeof(downloads), "%s", Tr(STR_THEME_DOWNLOAD_ONE));
+        else
+        {
+            char n[16];
+            _snprintf(n, sizeof(n), "%ld", theme.downloads);
+            n[sizeof(n) - 1] = '\0';
+            TrFormat(downloads, sizeof(downloads), STR_THEME_DOWNLOADS, n);
+        }
+        const char *category = ThemeCategoryLabel(theme.category, cats, catCount);
+        _snprintf(facts, sizeof(facts), "%s  \xC2\xB7  %s  \xC2\xB7  %s%s%s", version, size, downloads,
+                  category[0] != '\0' ? "  \xC2\xB7  " : "", category);
+        facts[sizeof(facts) - 1] = '\0';
+        char parts[160] = "";
+        for (int p = 0; p < THEME_PART_COUNT; ++p)
+        {
+            if (!(theme.has & (1u << p)))
+                continue;
+            if (parts[0] != '\0')
+                strncat(parts, ", ", sizeof(parts) - strlen(parts) - 1);
+            strncat(parts, Tr(kThemePartWords[p]), sizeof(parts) - strlen(parts) - 1);
+        }
+        if (parts[0] != '\0')
+            TrFormat(includes, sizeof(includes), STR_THEME_COMES_WITH, parts);
+        for (int i = 0; i < theme.tagCount; ++i)
+        {
+            if (i > 0)
+                strncat(tagsLine, "  \xC2\xB7  ", sizeof(tagsLine) - strlen(tagsLine) - 1);
+            strncat(tagsLine, theme.tags[i], sizeof(tagsLine) - strlen(tagsLine) - 1);
+        }
+        if (!works)
+            TrFormat(note, sizeof(note), STR_THEME_NEEDS_APP, theme.minApp);
+        else
+            TrFormat(note, sizeof(note), STR_THEME_COMMUNITY_NOTE, theme.author);
+
+        UiHint hints[4];
+        int hintCount = 0;
+        if (works)
+            hintCount = AddHint(hints, hintCount, UI_BUTTON_A,
+                                TrW(update ? STR_UPDATE : installedAt >= 0 ? STR_THEME_USE : STR_TRAINER_DOWNLOAD), NULL);
+        static WCHAR moreLabel[96];
+        if (moreByAuthor)
+        {
+            char more[96];
+            TrFormat(more, sizeof(more), STR_THEME_MORE_BY, theme.author);
+            Utf8ToWideText(more, moreLabel, 96);
+            hintCount = AddHint(hints, hintCount, UI_BUTTON_Y, moreLabel, NULL);
+        }
+        hintCount = AddHint(hints, hintCount, UI_BUTTON_B, TrW(STR_BUTTON_BACK), NULL);
+
+        ThemeDetailView view;
+        memset(&view, 0, sizeof(view));
+        view.title = Tr(STR_THEME_STORE_TITLE);
+        view.name = theme.name;
+        view.byLine = byLine;
+        view.facts = facts;
+        view.description = theme.description;
+        view.includes = includes;
+        view.tagsLine = tagsLine;
+        view.badge = StoreThemeBadge(theme, themes, *count);
+        view.note = note;
+        RenderThemeDetailFrame(view, hints, hintCount);
+        PaceFrame();
+    }
+    ResyncUiInput();
+    return moreBy;
+}
+
+static int NextFeaturedTile(int count, int f, WORD nav);
+
+// The Theme Store, from the Store's Themes button: community themes - the
+// maintainer's Featured, then Popular, Newest, Recently updated and a row a
+// category - and, with a search (Y), filters (X) or "More by" from a theme's
+// page, one grid of the themes that match. B clears those, then leaves.
+static void RunThemeStore()
+{
     static ThemeEntry themes[MAX_THEMES];
     static StoreTheme store[THEME_STORE_MAX];
-    static int storeOrder[THEME_STORE_MAX];
-    static int tab = TAB_INSTALLED;         // kept between visits
-    static int sort = THEME_SORT_POPULAR;
-    static char tag[28] = "";               // the filter: "" for every theme
-    const char *names[THEME_STORE_MAX > MAX_THEMES ? THEME_STORE_MAX : MAX_THEMES];
-    const char *authors[THEME_STORE_MAX > MAX_THEMES ? THEME_STORE_MAX : MAX_THEMES];
+    static ThemeCategory cats[THEME_CATEGORY_MAX];
+    static int order[THEME_STORE_MAX];
+    static ThemeStoreTile rowTiles[THEME_STORE_ROWS_MAX][THEME_STORE_MAX];
+    static short rowTheme[THEME_STORE_ROWS_MAX][THEME_STORE_MAX]; // each tile's place in store
+    static ThemeStoreTile featured[STORE_FEATURED_MAX];
+    static short featuredTheme[STORE_FEATURED_MAX];
+    static char byLines[THEME_STORE_MAX][80];
+    static char previews[THEME_STORE_MAX][220];
+    static const char *rowNames[THEME_STORE_ROWS_MAX];
+    static char query[64] = "";        // the search, kept between visits
+    static unsigned int filterHas = 0; // ThemePart bits every result must have
+    static bool filterWorks = false;   // only themes this Omni360 can use
+    char author[48] = "";              // More by, from a theme's page
+    const int popularMax = 12;
+
+    int count = ListThemes(themes, MAX_THEMES);
+    StartThemeStore();
+    ThemeStoreView view;
+    memset(&view, 0, sizeof(view));
+    view.focusRow = -1;
+    int storeCount = 0, catCount = 0, featuredCount = 0, rowCount = 0;
+    int rowCounts[THEME_STORE_ROWS_MAX];
+    unsigned long seen = (unsigned long)-1;
+    ThemeStoreState state = THEME_STORE_LOADING;
+    bool rebuild = true;
+    ResyncUiInput();
+
+    for (;;)
+    {
+        unsigned long changes = 0;
+        int n = 0;
+        state = GetThemeStore(NULL, 0, &n, &changes);
+        const bool grid = query[0] != '\0' || filterHas != 0 || filterWorks || author[0] != '\0';
+        if (changes != seen || rebuild)
+        {
+            // Focus stays on the same theme where it can.
+            char focusId[48] = "";
+            if (view.focusRow < 0 && view.focusPlace < featuredCount)
+                strcpy(focusId, store[featuredTheme[view.focusPlace]].id);
+            else if (view.focusRow >= 0 && view.focusRow < rowCount && view.focusPlace < rowCounts[view.focusRow])
+                strcpy(focusId, store[rowTheme[view.focusRow][view.focusPlace]].id);
+            const int focusRowWas = view.focusRow;
+
+            state = GetThemeStore(store, THEME_STORE_MAX, &storeCount, &seen);
+            catCount = GetThemeCategories(cats, THEME_CATEGORY_MAX);
+            for (int i = 0; i < storeCount; ++i)
+            {
+                TrFormat(byLines[i], sizeof(byLines[i]), STR_HOMEBREW_BY, store[i].author);
+                previews[i][0] = '\0';
+            }
+            featuredCount = 0;
+            rowCount = 0;
+            if (grid)
+            {
+                // Every match, the most downloaded first, a grid of them.
+                const int all = OrderStoreThemes(store, storeCount, THEME_SORT_POPULAR, "", order);
+                int found = 0;
+                const int across = ThemeStoreAcross();
+                for (int k = 0; k < all; ++k)
+                {
+                    const StoreTheme &t = store[order[k]];
+                    bool tagHit = false;
+                    for (int g = 0; g < t.tagCount && !tagHit; ++g)
+                        tagHit = HasTextNoCase(t.tags[g], query);
+                    if (query[0] != '\0' && !HasTextNoCase(t.name, query) && !HasTextNoCase(t.author, query) &&
+                        !HasTextNoCase(t.description, query) && !tagHit)
+                        continue;
+                    if ((t.has & filterHas) != filterHas || (filterWorks && !ThemeWorksHere(t)))
+                        continue;
+                    if (author[0] != '\0' && strcmp(t.author, author) != 0)
+                        continue;
+                    const int r = found / across, c = found % across;
+                    if (r >= THEME_STORE_ROWS_MAX)
+                        break;
+                    rowTheme[r][c] = (short)order[k];
+                    rowCounts[r] = c + 1;
+                    rowNames[r] = r == 0 ? Tr(STR_THEME_RESULTS) : NULL;
+                    rowCount = r + 1;
+                    found++;
+                }
+            }
+            else
+            {
+                // Featured, in the maintainer's order.
+                for (int rank = 0; featuredCount < STORE_FEATURED_MAX && rank < THEME_STORE_MAX; ++rank)
+                {
+                    bool any = false;
+                    for (int i = 0; i < storeCount; ++i)
+                        if (store[i].featuredRank == rank)
+                        {
+                            featuredTheme[featuredCount++] = (short)i;
+                            any = true;
+                        }
+                    if (!any && rank > storeCount)
+                        break;
+                }
+                // Popular, Newest, Recently updated: the top few of each.
+                static const int kSorts[3] = { THEME_SORT_POPULAR, THEME_SORT_NEW, THEME_SORT_UPDATED };
+                for (int s = 0; s < 3; ++s)
+                {
+                    const int all = OrderStoreThemes(store, storeCount, kSorts[s], "", order);
+                    int k = 0;
+                    for (int i = 0; i < all && k < popularMax; ++i)
+                    {
+                        // Recently updated: only those updated since they were added.
+                        if (kSorts[s] == THEME_SORT_UPDATED && strcmp(store[order[i]].updated, store[order[i]].added) == 0)
+                            continue;
+                        rowTheme[rowCount][k++] = (short)order[i];
+                    }
+                    if (k == 0)
+                        continue;
+                    rowCounts[rowCount] = k;
+                    rowNames[rowCount] = ThemeSortName(kSorts[s]);
+                    rowCount++;
+                }
+                // A row a category, in the index's order, the most downloaded first.
+                const int all = OrderStoreThemes(store, storeCount, THEME_SORT_POPULAR, "", order);
+                for (int c = 0; c < catCount && rowCount < THEME_STORE_ROWS_MAX; ++c)
+                {
+                    int k = 0;
+                    for (int i = 0; i < all; ++i)
+                        if (strcmp(store[order[i]].category, cats[c].id) == 0)
+                            rowTheme[rowCount][k++] = (short)order[i];
+                    if (k == 0)
+                        continue;
+                    rowCounts[rowCount] = k;
+                    rowNames[rowCount] = ThemeCategoryLabel(cats[c].id, cats, catCount);
+                    rowCount++;
+                }
+            }
+
+            // Focus: back on the theme it was on, in the same row if it's there.
+            if (focusId[0] != '\0')
+            {
+                bool placed = false;
+                for (int pass = 0; pass < 2 && !placed; ++pass)
+                    for (int r = 0; r < rowCount && !placed; ++r)
+                    {
+                        if (pass == 0 && r != focusRowWas)
+                            continue;
+                        for (int k = 0; k < rowCounts[r]; ++k)
+                            if (strcmp(store[rowTheme[r][k]].id, focusId) == 0)
+                            {
+                                view.focusRow = r;
+                                view.focusPlace = k;
+                                placed = true;
+                                break;
+                            }
+                    }
+            }
+            if (grid && view.focusRow < 0)
+                view.focusRow = 0;
+            rebuild = false;
+        }
+
+        // The tiles' lines, and pictures for those near the focus.
+        for (int i = 0; i < featuredCount; ++i)
+        {
+            const StoreTheme &t = store[featuredTheme[i]];
+            if (previews[featuredTheme[i]][0] == '\0' &&
+                !ThemeStorePreview(t, previews[featuredTheme[i]], sizeof(previews[0])))
+                previews[featuredTheme[i]][0] = '\0';
+            featured[i].name = t.name;
+            featured[i].author = byLines[featuredTheme[i]];
+            featured[i].preview = previews[featuredTheme[i]];
+            featured[i].badge = StoreThemeBadge(t, themes, count);
+        }
+        for (int r = 0; r < rowCount; ++r)
+        {
+            const bool close = r >= view.focusRow - 1 && r <= view.focusRow + 3;
+            for (int k = 0; k < rowCounts[r]; ++k)
+            {
+                const int i = rowTheme[r][k];
+                if (close && previews[i][0] == '\0' && !ThemeStorePreview(store[i], previews[i], sizeof(previews[0])))
+                    previews[i][0] = '\0';
+                rowTiles[r][k].name = store[i].name;
+                rowTiles[r][k].author = byLines[i];
+                rowTiles[r][k].preview = previews[i];
+                rowTiles[r][k].badge = StoreThemeBadge(store[i], themes, count);
+            }
+        }
+
+        const UiInput input = PollUiInput();
+        const int across = ThemeStoreAcross();
+        int &row = view.focusRow;
+        int &place = view.focusPlace;
+        if (input.pressed & XINPUT_GAMEPAD_B)
+        {
+            PlayUiSound(UI_SOUND_BACK);
+            if (!grid)
+                break;
+            // A search or filters first: back to the whole store.
+            query[0] = '\0';
+            filterHas = 0;
+            filterWorks = false;
+            author[0] = '\0';
+            row = -1;
+            place = 0;
+            rebuild = true;
+            continue;
+        }
+        if ((input.pressed & XINPUT_GAMEPAD_A) && state == THEME_STORE_FAILED && storeCount == 0)
+        {
+            StartThemeStore();
+            continue;
+        }
+        if (input.pressed & XINPUT_GAMEPAD_A)
+        {
+            int at = -1;
+            if (row < 0 && place < featuredCount)
+                at = featuredTheme[place];
+            else if (row >= 0 && row < rowCount && place < rowCounts[row])
+                at = rowTheme[row][place];
+            if (at >= 0)
+            {
+                const StoreTheme chosen = store[at];
+                int byAuthor = 0;
+                for (int i = 0; i < storeCount; ++i)
+                    byAuthor += strcmp(store[i].author, chosen.author) == 0 ? 1 : 0;
+                if (ShowStoreThemePage(chosen, themes, &count, cats, catCount, byAuthor > 1 && author[0] == '\0'))
+                {
+                    _snprintf(author, sizeof(author), "%s", chosen.author);
+                    author[sizeof(author) - 1] = '\0';
+                    query[0] = '\0'; // everything they made, whatever was searched
+                    filterHas = 0;
+                    filterWorks = false;
+                    row = 0;
+                    place = 0;
+                    rebuild = true;
+                }
+                continue;
+            }
+        }
+        if ((input.pressed & XINPUT_GAMEPAD_Y) && storeCount > 0)
+        {
+            // Search: name, author, description and tags.
+            WCHAR now[64];
+            Utf8ToWideText(query, now, 64);
+            std::string typed;
+            const DWORD r = OpenKeyboardToString(XUSER_INDEX_ANY, &typed, TrW(STR_THEME_SEARCH),
+                                                 TrW(STR_THEME_SEARCH_HELP), now);
+            ResyncUiInput();
+            if (r == ERROR_SUCCESS)
+            {
+                TrimInPlace(typed);
+                _snprintf(query, sizeof(query), "%s", Latin1ToUtf8(typed).c_str());
+                query[sizeof(query) - 1] = '\0';
+                row = 0;
+                place = 0;
+                rebuild = true;
+            }
+            continue;
+        }
+        if ((input.pressed & XINPUT_GAMEPAD_X) && storeCount > 0)
+        {
+            // Filters: each a switch, A on one flips it; B when done.
+            int focus = 0;
+            for (;;)
+            {
+                const char *labels[THEME_PART_COUNT + 2];
+                const char *notes[THEME_PART_COUNT + 2];
+                for (int p = 0; p < THEME_PART_COUNT; ++p)
+                {
+                    labels[p] = Tr(kThemePartNames[p]);
+                    notes[p] = (filterHas & (1u << p)) ? Tr(STR_THEME_FILTER_ON) : NULL;
+                }
+                labels[THEME_PART_COUNT] = Tr(STR_THEME_WORKS_HERE);
+                notes[THEME_PART_COUNT] = filterWorks ? Tr(STR_THEME_FILTER_ON) : NULL;
+                labels[THEME_PART_COUNT + 1] = Tr(STR_THEME_CLEAR_FILTERS);
+                notes[THEME_PART_COUNT + 1] = NULL;
+                const int picked = ShowAlertListUI(Tr(STR_FILTER), Tr(STR_THEME_FILTER_HELP), labels, notes,
+                                                   THEME_PART_COUNT + 2, focus);
+                if (picked < 0)
+                    break;
+                focus = picked;
+                if (picked < THEME_PART_COUNT)
+                    filterHas ^= 1u << picked;
+                else if (picked == THEME_PART_COUNT)
+                    filterWorks = !filterWorks;
+                else
+                {
+                    filterHas = 0;
+                    filterWorks = false;
+                }
+            }
+            row = 0;
+            place = 0;
+            rebuild = true;
+            ResyncUiInput();
+            continue;
+        }
+        if (input.nav != 0)
+        {
+            const int wasRow = row, wasPlace = place;
+            if (row < 0)
+            {
+                // The featured tiles; under them, the first row.
+                const int next = NextFeaturedTile(featuredCount, place, input.nav);
+                if (next >= 0)
+                    place = next;
+                else if (input.nav == XINPUT_GAMEPAD_DPAD_DOWN && rowCount > 0)
+                {
+                    static const int kColumnUnder[STORE_FEATURED_MAX] = { 0, 2, 3, 2, 3 };
+                    row = 0;
+                    place = min(kColumnUnder[place], rowCounts[0] - 1);
+                }
+            }
+            else if (input.nav == XINPUT_GAMEPAD_DPAD_LEFT && place > 0 && (!grid || place % across != 0))
+                place--;
+            else if (input.nav == XINPUT_GAMEPAD_DPAD_RIGHT && place + 1 < rowCounts[row])
+                place++;
+            else if (input.nav == XINPUT_GAMEPAD_DPAD_UP || input.nav == XINPUT_GAMEPAD_DPAD_DOWN)
+            {
+                const int step = input.nav == XINPUT_GAMEPAD_DPAD_UP ? -1 : 1;
+                const int column = place - view.rows[row].scroll;
+                if (row + step < 0)
+                {
+                    if (featuredCount > 0)
+                    {
+                        // To the featured tile over that column.
+                        static const int kTileOver[4] = { 0, 0, 1, 2 };
+                        row = -1;
+                        place = min(kTileOver[column < 4 ? column : 3], featuredCount - 1);
+                    }
+                }
+                else if (row + step < rowCount)
+                {
+                    row += step;
+                    place = min(view.rows[row].scroll + column, rowCounts[row] - 1);
+                }
+            }
+            if (row != wasRow || place != wasPlace)
+                PlayUiSound(UI_SOUND_MOVE);
+        }
+        else if (input.pressed & (XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER))
+        {
+            if (row >= 0 && row < rowCount)
+            {
+                place += (input.pressed & XINPUT_GAMEPAD_RIGHT_SHOULDER) ? across : -across;
+                if (place > rowCounts[row] - 1) place = rowCounts[row] - 1;
+                if (place < 0) place = 0;
+            }
+        }
+
+        // The subtitle: who makes these, or what's searched and filtered.
+        char subtitle[200] = "";
+        if (!grid)
+            _snprintf(subtitle, sizeof(subtitle), "%s", Tr(STR_THEME_STORE_SUBTITLE));
+        else
+        {
+            if (author[0] != '\0')
+                TrFormat(subtitle, sizeof(subtitle), STR_HOMEBREW_BY, author);
+            if (query[0] != '\0')
+                _snprintf(subtitle + strlen(subtitle), sizeof(subtitle) - strlen(subtitle), "%s\xE2\x80\x9C%s\xE2\x80\x9D",
+                          subtitle[0] != '\0' ? "  \xC2\xB7  " : "", query);
+            for (int p = 0; p < THEME_PART_COUNT; ++p)
+                if (filterHas & (1u << p))
+                    _snprintf(subtitle + strlen(subtitle), sizeof(subtitle) - strlen(subtitle), "%s%s",
+                              subtitle[0] != '\0' ? "  \xC2\xB7  " : "", Tr(kThemePartNames[p]));
+            if (filterWorks)
+                _snprintf(subtitle + strlen(subtitle), sizeof(subtitle) - strlen(subtitle), "%s%s",
+                          subtitle[0] != '\0' ? "  \xC2\xB7  " : "", Tr(STR_THEME_WORKS_HERE));
+        }
+        subtitle[sizeof(subtitle) - 1] = '\0';
+
+        UiHint hints[5];
+        int hintCount = 0;
+        if (state == THEME_STORE_FAILED && storeCount == 0)
+            hintCount = AddHint(hints, hintCount, UI_BUTTON_A, TrW(STR_TRY_AGAIN), NULL);
+        else if (featuredCount > 0 || rowCount > 0)
+            hintCount = AddHint(hints, hintCount, UI_BUTTON_A, TrW(STR_VIEW), NULL);
+        if (storeCount > 0)
+        {
+            hintCount = AddHint(hints, hintCount, UI_BUTTON_Y, TrW(STR_SEARCH), NULL);
+            hintCount = AddHint(hints, hintCount, UI_BUTTON_X, TrW(STR_FILTER), NULL);
+        }
+        hintCount = AddHint(hints, hintCount, UI_BUTTON_B, TrW(grid ? STR_CLEAR : STR_BUTTON_BACK), NULL);
+
+        view.title = Tr(STR_THEME_STORE_TITLE);
+        view.subtitle = subtitle;
+        view.featuredLabel = Tr(STR_STORE_FEATURED);
+        view.featured = featured;
+        view.featuredCount = grid ? 0 : featuredCount;
+        for (int r = 0; r < rowCount; ++r)
+        {
+            view.rows[r].name = rowNames[r];
+            view.rows[r].tiles = rowTiles[r];
+            view.rows[r].count = rowCounts[r];
+        }
+        view.rowCount = rowCount;
+        view.grid = grid;
+        view.focused = true;
+        view.message = storeCount == 0 ? (state == THEME_STORE_LOADING  ? Tr(STR_THEME_STORE_LOADING)
+                                          : state == THEME_STORE_FAILED ? Tr(STR_THEME_STORE_FAILED)
+                                                                        : Tr(STR_THEME_STORE_EMPTY))
+                     : (grid && rowCount == 0 ? Tr(STR_THEME_NO_RESULTS) : NULL);
+        RenderThemeStoreFrame(view, hints, hintCount);
+        PaceFrame();
+    }
+    ResyncUiInput();
+}
+
+// The Themes page (Personalize > Theme): every theme in Themes, to use,
+// share or delete, under a button that opens the Theme Store.
+static void PickTheme()
+{
+    static ThemeEntry themes[MAX_THEMES];
+    const char *names[MAX_THEMES];
+    const char *authors[MAX_THEMES];
     int count = 0, selected = -1, scroll = 0, inUse = -1;
-    int storeCount = 0, storeShown = 0, storeSelected = 0, storeScroll = 0;
-    ThemeStoreState storeState = THEME_STORE_LOADING;
-    unsigned long storeSeen = (unsigned long)-1;
-    bool relist = true, reorder = true;
+    bool onButton = false;                  // the focus on Browse community themes
+    bool relist = true;
     char shownPreview[220] = "\x01";        // the preview up now ("" none; \x01 not yet asked)
     DWORD settledSince = 0;                 // when the focus last moved: previews load once it rests
-    if (tab == TAB_STORE)
-        StartThemeStore();
     ResyncUiInput();
 
     for (;;)
@@ -14119,53 +14885,10 @@ static void PickTheme()
             relist = false;
         }
 
-        // The store's list: again when it changes (the fetch finishing) or the
-        // sort or filter does, keeping the focus on the same theme.
-        if (tab == TAB_STORE)
-        {
-            unsigned long changes = 0;
-            const ThemeStoreState state = GetThemeStore(NULL, 0, &storeCount, &changes);
-            if (changes != storeSeen || reorder)
-            {
-                char focusId[48] = "";
-                if (storeSelected >= 0 && storeSelected < storeShown)
-                    strcpy(focusId, store[storeOrder[storeSelected]].id);
-                storeState = GetThemeStore(store, THEME_STORE_MAX, &storeCount, &storeSeen);
-                storeShown = OrderStoreThemes(store, storeCount, sort, tag, storeOrder);
-                if (storeShown == 0 && tag[0] != '\0')
-                {
-                    tag[0] = '\0'; // that tag's gone from the store
-                    storeShown = OrderStoreThemes(store, storeCount, sort, tag, storeOrder);
-                }
-                storeSelected = 0;
-                for (int i = 0; i < storeShown; ++i)
-                    if (focusId[0] != '\0' && strcmp(store[storeOrder[i]].id, focusId) == 0)
-                        storeSelected = i;
-                strcpy(shownPreview, "\x01");
-                reorder = false;
-            }
-            else
-                storeState = state;
-        }
-
-        const bool onStore = tab == TAB_STORE;
-        const int rows = onStore ? storeShown : count;
-        int &focus = onStore ? storeSelected : selected;
-        const bool focusOk = focus >= 0 && focus < rows;
-        const StoreTheme *st = onStore && focusOk ? &store[storeOrder[focus]] : NULL;
-        const int installedAt = st != NULL ? InstalledStoreTheme(themes, count, *st) : -1;
-        bool needsApp = false;
-        if (st != NULL && st->minApp[0] != '\0')
-        {
-            char app[32];
-            ThemeAppVersion(app, sizeof(app));
-            needsApp = CompareVersions(st->minApp, app) > 0;
-        }
-        const bool storeUpdate = installedAt >= 0 && strcmp(themes[installedAt].storeVersion, st->version) != 0;
-        const bool canDelete = !onStore && focusOk && selected != inUse && !IsBuiltInTheme(themes[selected]);
+        const bool focusOk = !onButton && selected >= 0 && selected < count;
+        const bool canDelete = focusOk && selected != inUse && !IsBuiltInTheme(themes[selected]);
         // Yours to share: not Omni360's, and not one downloaded from the store.
-        const bool canShare = !onStore && focusOk && !IsBuiltInTheme(themes[selected]) &&
-                              themes[selected].storeId[0] == '\0';
+        const bool canShare = focusOk && !IsBuiltInTheme(themes[selected]) && themes[selected].storeId[0] == '\0';
 
         const UiInput input = PollUiInput();
         if (input.pressed & XINPUT_GAMEPAD_B)
@@ -14173,140 +14896,46 @@ static void PickTheme()
             PlayUiSound(UI_SOUND_BACK);
             break;
         }
-        if (input.pressed & (XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER))
+        if (input.nav == XINPUT_GAMEPAD_DPAD_UP || input.nav == XINPUT_GAMEPAD_DPAD_DOWN)
         {
-            const int next = (input.pressed & XINPUT_GAMEPAD_RIGHT_SHOULDER) ? TAB_STORE : TAB_INSTALLED;
-            if (next != tab)
+            const bool up = input.nav == XINPUT_GAMEPAD_DPAD_UP;
+            bool moved = false;
+            if (onButton)
             {
-                PlayUiSound(UI_SOUND_PAGE);
-                tab = next;
-                if (tab == TAB_STORE)
-                    StartThemeStore();
-                reorder = true;
-                strcpy(shownPreview, "\x01");
+                if (!up && count > 0)
+                {
+                    onButton = false;
+                    selected = 0;
+                    moved = true;
+                }
             }
+            else if (up && selected <= 0)
+            {
+                onButton = true;
+                moved = true;
+            }
+            else if (up || selected + 1 < count)
+            {
+                selected += up ? -1 : 1;
+                moved = true;
+            }
+            if (moved)
+            {
+                PlayUiSound(UI_SOUND_MOVE);
+                settledSince = GetTickCount();
+            }
+        }
+        else if ((input.pressed & XINPUT_GAMEPAD_A) && onButton)
+        {
+            PlayUiSound(UI_SOUND_PAGE);
+            RunThemeStore();
+            relist = true; // it may have downloaded or changed the theme in use
             continue;
         }
-        int moved = focus;
-        if (input.nav == XINPUT_GAMEPAD_DPAD_UP)
-            moved = focus - 1;
-        else if (input.nav == XINPUT_GAMEPAD_DPAD_DOWN)
-            moved = focus + 1;
-        if (moved >= rows) moved = rows - 1;
-        if (moved < 0) moved = 0;
-        if (moved != focus)
-        {
-            PlayUiSound(UI_SOUND_MOVE);
-            focus = moved;
-            settledSince = GetTickCount();
-        }
-        else if ((input.pressed & XINPUT_GAMEPAD_A) && !onStore && focusOk)
+        else if ((input.pressed & XINPUT_GAMEPAD_A) && focusOk)
         {
             AskAndUseTheme(themes[selected], Tr(STR_THEME_USE_HELP));
             relist = true;
-            ResyncUiInput();
-            continue;
-        }
-        else if ((input.pressed & XINPUT_GAMEPAD_A) && onStore && storeState == THEME_STORE_FAILED)
-        {
-            StartThemeStore(); // try again
-            continue;
-        }
-        else if ((input.pressed & XINPUT_GAMEPAD_A) && st != NULL)
-        {
-            const StoreTheme chosen = *st; // the list may change under the dialogs
-            if (needsApp)
-            {
-                char message[200];
-                TrFormat(message, sizeof(message), STR_THEME_NEEDS_APP, chosen.minApp);
-                ShowMessageUI(chosen.name, message, NULL);
-            }
-            else if (installedAt >= 0 && !storeUpdate)
-                AskAndUseTheme(themes[installedAt], Tr(STR_THEME_USE_HELP));
-            else
-            {
-                const bool updating = installedAt >= 0;
-                const ThemeEntry was = updating ? themes[installedAt] : ThemeEntry();
-                char folder[64];
-                if (InstallStoreTheme(chosen, updating ? &was : NULL, folder, sizeof(folder)))
-                {
-                    count = ListThemes(themes, MAX_THEMES);
-                    ThemeEntry now;
-                    if (FindThemeByFolder(themes, count, folder, &now))
-                    {
-                        ShowShellToast(Tr(updating ? STR_THEME_UPDATED : STR_THEME_DOWNLOADED), now.name,
-                                       UI_TOAST_SUCCESS);
-                        AskAndUseTheme(now, Tr(STR_THEME_USE_NOW));
-                    }
-                }
-            }
-            relist = true;
-            ResyncUiInput();
-            continue;
-        }
-        else if ((input.pressed & XINPUT_GAMEPAD_Y) && onStore && storeCount > 0)
-        {
-            const char *labels[THEME_SORT_COUNT];
-            for (int i = 0; i < THEME_SORT_COUNT; ++i)
-                labels[i] = ThemeSortName(i);
-            const int picked = ShowAlertListExUI(Tr(STR_THEME_SORT), NULL, labels, NULL, THEME_SORT_COUNT, sort, NULL,
-                                                 NULL, false);
-            if (picked >= 0 && picked != sort)
-            {
-                sort = picked;
-                reorder = true;
-            }
-            ResyncUiInput();
-            continue;
-        }
-        else if ((input.pressed & XINPUT_GAMEPAD_X) && onStore && storeCount > 0)
-        {
-            // Every tag the store's themes have, the most used first.
-            static char tags[64][28];
-            int uses[64];
-            int tagCount = 0;
-            for (int i = 0; i < storeCount; ++i)
-                for (int k = 0; k < store[i].tagCount; ++k)
-                {
-                    int j = 0;
-                    while (j < tagCount && strcmp(tags[j], store[i].tags[k]) != 0)
-                        ++j;
-                    if (j == tagCount && tagCount < 64)
-                    {
-                        strcpy(tags[tagCount], store[i].tags[k]);
-                        uses[tagCount++] = 0;
-                    }
-                    if (j < tagCount)
-                        uses[j]++;
-                }
-            for (int a = 1; a < tagCount; ++a)
-                for (int b = a; b > 0 && uses[b] > uses[b - 1]; --b)
-                {
-                    char t[28];
-                    strcpy(t, tags[b]);
-                    strcpy(tags[b], tags[b - 1]);
-                    strcpy(tags[b - 1], t);
-                    const int u = uses[b];
-                    uses[b] = uses[b - 1];
-                    uses[b - 1] = u;
-                }
-            const char *labels[65];
-            labels[0] = Tr(STR_STORE_ALL);
-            int current = 0;
-            for (int i = 0; i < tagCount; ++i)
-            {
-                labels[i + 1] = tags[i];
-                if (strcmp(tags[i], tag) == 0)
-                    current = i + 1;
-            }
-            const int picked =
-                ShowAlertListExUI(Tr(STR_FILTER), NULL, labels, NULL, tagCount + 1, current, NULL, NULL, false);
-            if (picked >= 0 && picked != current)
-            {
-                _snprintf(tag, sizeof(tag), "%s", picked == 0 ? "" : tags[picked - 1]);
-                tag[sizeof(tag) - 1] = '\0';
-                reorder = true;
-            }
             ResyncUiInput();
             continue;
         }
@@ -14337,17 +14966,11 @@ static void PickTheme()
             continue;
         }
 
-        // The preview: at once the first time, then once the focus rests. A
-        // store theme's comes down first, so it's asked for until it's here.
+        // The preview: at once the first time, then once the focus rests.
         if (shownPreview[0] == '\x01' || GetTickCount() - settledSince > 180)
         {
             char path[220] = "";
-            if (st != NULL)
-            {
-                if (!ThemeStorePreview(*st, path, sizeof(path)))
-                    path[0] = '\0';
-            }
-            else if (!onStore && focusOk)
+            if (selected >= 0 && selected < count)
                 _snprintf(path, sizeof(path), "%s", themes[selected].preview);
             path[sizeof(path) - 1] = '\0';
             if (strcmp(path, shownPreview) != 0)
@@ -14358,134 +14981,56 @@ static void PickTheme()
         }
 
         // The focused theme's lines.
-        char byLine[200] = "", tagsLine[300] = "", note[200] = "", subtitle[96] = "";
+        char byLine[200] = "", note[200] = "";
         const char *description = "";
-        const char *badge = NULL;
-        if (onStore)
+        for (int i = 0; i < count; ++i)
         {
-            for (int i = 0; i < rows; ++i)
+            names[i] = themes[i].name;
+            authors[i] = themes[i].author;
+        }
+        if (selected >= 0 && selected < count)
+        {
+            const ThemeEntry &t = themes[selected];
+            if (t.author[0] != '\0' && t.version[0] != '\0' && !IsBuiltInTheme(t))
             {
-                names[i] = store[storeOrder[i]].name;
-                authors[i] = store[storeOrder[i]].author;
+                char version[48];
+                TrFormat(version, sizeof(version), STR_HOMEBREW_VERSION, t.version);
+                _snprintf(byLine, sizeof(byLine), "%s  \xC2\xB7  %s", t.author, version);
             }
-            if (tag[0] != '\0')
-                _snprintf(subtitle, sizeof(subtitle), "%s  \xC2\xB7  %s", ThemeSortName(sort), tag);
             else
-                _snprintf(subtitle, sizeof(subtitle), "%s", ThemeSortName(sort));
-            subtitle[sizeof(subtitle) - 1] = '\0';
-            if (st != NULL)
-            {
-                char version[48], size[32] = "", downloads[48];
-                TrFormat(version, sizeof(version), STR_HOMEBREW_VERSION, st->version);
-                FormatBytes(st->size, size, sizeof(size));
-                if (st->downloads == 1)
-                    _snprintf(downloads, sizeof(downloads), "%s", Tr(STR_THEME_DOWNLOAD_ONE));
-                else
-                {
-                    char n[16];
-                    _snprintf(n, sizeof(n), "%ld", st->downloads);
-                    n[sizeof(n) - 1] = '\0';
-                    TrFormat(downloads, sizeof(downloads), STR_THEME_DOWNLOADS, n);
-                }
-                _snprintf(byLine, sizeof(byLine), "%s  \xC2\xB7  %s  \xC2\xB7  %s  \xC2\xB7  %s", st->author, version,
-                          size, downloads);
-                byLine[sizeof(byLine) - 1] = '\0';
-                description = st->description;
-                for (int i = 0; i < st->tagCount; ++i)
-                {
-                    if (i > 0)
-                        strncat(tagsLine, "  \xC2\xB7  ", sizeof(tagsLine) - strlen(tagsLine) - 1);
-                    strncat(tagsLine, st->tags[i], sizeof(tagsLine) - strlen(tagsLine) - 1);
-                }
-                if (needsApp)
-                    TrFormat(note, sizeof(note), STR_THEME_NEEDS_APP, st->minApp);
-                badge = storeUpdate ? Tr(STR_UPDATE) : (installedAt >= 0 ? Tr(STR_INSTALLED) : NULL);
-            }
-        }
-        else
-        {
-            for (int i = 0; i < count; ++i)
-            {
-                names[i] = themes[i].name;
-                authors[i] = themes[i].author;
-            }
-            if (focusOk)
-            {
-                const ThemeEntry &t = themes[selected];
-                if (t.author[0] != '\0' && t.version[0] != '\0' && !IsBuiltInTheme(t))
-                {
-                    char version[48];
-                    TrFormat(version, sizeof(version), STR_HOMEBREW_VERSION, t.version);
-                    _snprintf(byLine, sizeof(byLine), "%s  \xC2\xB7  %s", t.author, version);
-                }
-                else
-                    _snprintf(byLine, sizeof(byLine), "%s", t.author);
-                byLine[sizeof(byLine) - 1] = '\0';
-                description = t.description;
-                if (t.format > THEME_FORMAT || t.newerApp)
-                    _snprintf(note, sizeof(note), "%s", Tr(STR_THEME_NEWER));
-            }
+                _snprintf(byLine, sizeof(byLine), "%s", t.author);
+            byLine[sizeof(byLine) - 1] = '\0';
+            description = t.description;
+            if (t.format > THEME_FORMAT || t.newerApp)
+                _snprintf(note, sizeof(note), "%s", Tr(STR_THEME_NEWER));
         }
 
-        UiHint hints[6];
+        UiHint hints[5];
         int hintCount = 0;
-        if (!onStore)
-        {
-            hintCount = AddHint(hints, hintCount, UI_BUTTON_A, TrW(STR_THEME_USE), NULL);
-            if (canShare)
-                hintCount = AddHint(hints, hintCount, UI_BUTTON_Y, TrW(STR_THEME_SHARE), NULL);
-            if (canDelete)
-                hintCount = AddHint(hints, hintCount, UI_BUTTON_X, TrW(STR_THEME_DELETE), NULL);
-        }
-        else
-        {
-            if (st != NULL && !needsApp)
-                hintCount = AddHint(hints, hintCount, UI_BUTTON_A,
-                                    TrW(storeUpdate ? STR_UPDATE : installedAt >= 0 ? STR_THEME_USE : STR_TRAINER_DOWNLOAD),
-                                    NULL);
-            else if (storeState == THEME_STORE_FAILED)
-                hintCount = AddHint(hints, hintCount, UI_BUTTON_A, TrW(STR_TRY_AGAIN), NULL);
-            if (storeCount > 0)
-            {
-                hintCount = AddHint(hints, hintCount, UI_BUTTON_Y, TrW(STR_THEME_SORT), NULL);
-                hintCount = AddHint(hints, hintCount, UI_BUTTON_X, TrW(STR_FILTER), NULL);
-            }
-        }
-        hintCount = AddHint(hints, hintCount, UI_BUTTON_LBRB, TrW(onStore ? STR_INSTALLED : STR_NAV_STORE), NULL);
+        hintCount = AddHint(hints, hintCount, UI_BUTTON_A, TrW(onButton ? STR_OPEN : STR_THEME_USE), NULL);
+        if (canShare)
+            hintCount = AddHint(hints, hintCount, UI_BUTTON_Y, TrW(STR_THEME_SHARE), NULL);
+        if (canDelete)
+            hintCount = AddHint(hints, hintCount, UI_BUTTON_X, TrW(STR_THEME_DELETE), NULL);
         hintCount = AddHint(hints, hintCount, UI_BUTTON_B, TrW(STR_BUTTON_BACK), NULL);
-
-        static const char *tabNames[TAB_COUNT];
-        tabNames[TAB_INSTALLED] = Tr(STR_INSTALLED);
-        tabNames[TAB_STORE] = Tr(STR_NAV_STORE);
 
         ThemePageView view;
         memset(&view, 0, sizeof(view));
         view.title = Tr(STR_THEMES);
         view.names = names;
         view.authors = authors;
-        view.count = rows;
-        view.selected = focus;
-        view.scroll = onStore ? storeScroll : scroll;
-        view.inUse = onStore ? -1 : inUse;
+        view.count = count;
+        view.selected = selected;
+        view.scroll = scroll;
+        view.inUse = inUse;
         view.byLine = byLine;
         view.description = description;
         view.note = note;
         view.inUseLabel = Tr(STR_THEME_IN_USE_BADGE);
-        view.tabs = tabNames;
-        view.tabCount = TAB_COUNT;
-        view.tab = tab;
-        view.subtitle = onStore && storeCount > 0 ? subtitle : NULL;
-        view.badge = badge;
-        view.tagsLine = tagsLine;
-        if (onStore)
-            view.emptyText = storeState == THEME_STORE_LOADING  ? Tr(STR_THEME_STORE_LOADING)
-                           : storeState == THEME_STORE_FAILED ? Tr(STR_THEME_STORE_FAILED)
-                                                              : Tr(STR_THEME_STORE_EMPTY);
+        view.storeButton = Tr(STR_THEME_BROWSE_STORE);
+        view.storeFocused = onButton;
         RenderThemePageFrame(view, hints, hintCount);
-        if (onStore)
-            storeScroll = view.scroll;
-        else
-            scroll = view.scroll;
+        scroll = view.scroll;
         PaceFrame();
     }
     ResyncUiInput();
@@ -16667,6 +17212,199 @@ static void StepStartupStyle(int step)
         SetStartupStyle(style);
 }
 
+static bool IsMusicFileName(const char *name)
+{
+    const char *dot = strrchr(name, '.');
+    return dot != NULL && _stricmp(dot, ".mp3") == 0;
+}
+
+#define MUSIC_LISTED_MAX 64
+#define OMNI_TRACKS_LISTED 24
+
+// The MP3s in Music: their file names, and the names shown (no .mp3).
+static int ListMusic(char (*names)[128], char (*shown)[128], int max)
+{
+    int count = 0;
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(MUSIC_DIR "\\*.mp3", &fd);
+    if (h == INVALID_HANDLE_VALUE)
+        return 0;
+    do
+    {
+        if (count < max && !(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && strlen(fd.cFileName) < 128)
+        {
+            strcpy(names[count], fd.cFileName);
+            strcpy(shown[count], fd.cFileName);
+            char *dot = strrchr(shown[count], '.');
+            if (dot != NULL)
+                *dot = '\0';
+            ++count;
+        }
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+    return count;
+}
+
+// One of Omni360's tracks downloading: its progress dialog, drawn from its
+// read loop. B cancels.
+static const char *g_musicDownloadName = "";
+static bool g_musicDownloadCancelled = false;
+static bool MusicDownloadProgress(unsigned long long done, unsigned long long total, unsigned long long,
+                                  unsigned long long)
+{
+    char doneText[32], totalText[32], detail[96] = "";
+    if (total > 0 && FormatBytes(done, doneText, sizeof(doneText)) && FormatBytes(total, totalText, sizeof(totalText)))
+        _snprintf(detail, sizeof(detail), "%s / %s", doneText, totalText);
+    detail[sizeof(detail) - 1] = '\0';
+    RenderProgressDialog(Tr(STR_MUSIC_DOWNLOADING), g_musicDownloadName, detail,
+                         total > 0 ? (float)((double)done / (double)total) : -1.0f, UI_BUTTON_B, TrW(STR_BUTTON_CANCEL));
+    const UiInput input = PollUiInput();
+    if (input.pressed & XINPUT_GAMEPAD_B)
+    {
+        PlayUiSound(UI_SOUND_BACK);
+        g_musicDownloadCancelled = true;
+    }
+    return !g_musicDownloadCancelled;
+}
+
+// Downloads one of Omni360's tracks from GitHub. False after saying what
+// went wrong, or if it was cancelled.
+static bool GetOmniTrack(const OmniTrack &track)
+{
+    g_musicDownloadName = track.name;
+    g_musicDownloadCancelled = false;
+    BeginProgressDialog();
+    MusicDownloadProgress(0, track.size, 0, 0);
+    const MusicDownloadResult result = DownloadOmniTrack(track, MusicDownloadProgress);
+    EndProgressDialog();
+    ResyncUiInput();
+    if (result == MUSIC_DOWNLOAD_OK || result == MUSIC_DOWNLOAD_CANCELLED)
+        return result == MUSIC_DOWNLOAD_OK;
+    ShowMessageUI(Tr(STR_MUSIC_DOWNLOAD_FAILED),
+                  Tr(result == MUSIC_DOWNLOAD_BAD_FILE    ? STR_MUSIC_BAD_FILE_HELP
+                     : result == MUSIC_DOWNLOAD_NOT_SAVED ? STR_STARTUP_VIDEO_NOT_COPIED_HELP
+                                                          : STR_THEME_DOWNLOAD_FAILED_HELP),
+                  NULL);
+    return false;
+}
+
+// A on Music: all of them, shuffled; one on a loop - Omni360's own (those
+// not here yet downloaded first), then Music's; or one found on a drive and
+// copied into Music. True with it saved.
+static bool PickMusic()
+{
+    static char names[MUSIC_LISTED_MAX][128];
+    static char shown[MUSIC_LISTED_MAX][128];
+    int bundledCount = 0;
+    const OmniTrack *bundled = OmniMusic(&bundledCount);
+    const char *values[OMNI_TRACKS_LISTED + MUSIC_LISTED_MAX];
+    const char *labels[OMNI_TRACKS_LISTED + MUSIC_LISTED_MAX + 2], *notes[OMNI_TRACKS_LISTED + MUSIC_LISTED_MAX + 2];
+    int icons[OMNI_TRACKS_LISTED + MUSIC_LISTED_MAX + 2];
+    const int own = ListMusic(names, shown, MUSIC_LISTED_MAX);
+    char now[128];
+    MusicTrackSetting(now, sizeof(now));
+    static char downloadNotes[OMNI_TRACKS_LISTED][48];
+    const OmniTrack *omni[OMNI_TRACKS_LISTED + MUSIC_LISTED_MAX]; // each row's, or NULL for one of yours
+    int count = 0; // tracks, after All
+    for (int i = 0; i < bundledCount && i < OMNI_TRACKS_LISTED; ++i)
+    {
+        values[count] = bundled[i].id;
+        labels[count + 1] = bundled[i].name;
+        omni[count] = &bundled[i];
+        if (OmniTrackHere(bundled[i]))
+            notes[count + 1] = "Omni360";
+        else
+        {
+            char size[32] = "";
+            FormatBytes(bundled[i].size, size, sizeof(size));
+            TrFormat(downloadNotes[i], sizeof(downloadNotes[i]), STR_MUSIC_DOWNLOAD_NOTE, size);
+            notes[count + 1] = downloadNotes[i];
+        }
+        ++count;
+    }
+    for (int i = 0; i < own; ++i)
+    {
+        values[count] = names[i];
+        labels[count + 1] = shown[i];
+        notes[count + 1] = NULL;
+        omni[count] = NULL;
+        ++count;
+    }
+    int focus = 0;
+    labels[0] = Tr(STR_MUSIC_ALL);
+    notes[0] = NULL;
+    icons[0] = now[0] == '\0' ? UI_ICON_CHECK : UI_ICON_FOLDER;
+    for (int i = 0; i < count; ++i)
+    {
+        icons[i + 1] = _stricmp(values[i], now) == 0 ? UI_ICON_CHECK : UI_ICON_FILE;
+        if (icons[i + 1] == UI_ICON_CHECK)
+            focus = i + 1;
+    }
+    labels[count + 1] = Tr(STR_MUSIC_FIND);
+    notes[count + 1] = NULL; // the help line says where it goes: a note here cuts the name off
+    icons[count + 1] = UI_ICON_USB;
+    const int picked = ShowAlertListUI(Tr(STR_MUSIC), Tr(STR_MUSIC_PICK_HELP), labels, notes, count + 2, focus, icons);
+    if (picked < 0)
+        return false;
+
+    char value[128] = "";
+    if (picked >= 1 && picked <= count)
+    {
+        const OmniTrack *track = omni[picked - 1];
+        if (track != NULL && !OmniTrackHere(*track) && !GetOmniTrack(*track))
+            return false;
+        _snprintf(value, sizeof(value), "%s", values[picked - 1]);
+        value[sizeof(value) - 1] = '\0';
+    }
+    else if (picked == count + 1)
+    {
+        static char lastFolder[MAX_TEXT_LENGTH] = "";
+        char path[MAX_TEXT_LENGTH];
+        const bool found = PickFileFromDrives(Tr(STR_MUSIC_PICK), Tr(STR_MUSIC_NONE_HERE), IsMusicFileName, lastFolder,
+                                              path, sizeof(path));
+        ResyncUiInput();
+        if (!found)
+            return false;
+        if (!CopyInByName(path, MUSIC_DIR, value, sizeof(value)))
+        {
+            ShowShellToast(Tr(STR_MUSIC_NOT_COPIED), Tr(STR_STARTUP_VIDEO_NOT_COPIED_HELP), UI_TOAST_ERROR);
+            return false;
+        }
+    }
+    if (!SetSettingsValue(MUSIC_TRACK_KEY, value))
+    {
+        ShowMessageUI(Tr(STR_NOT_SAVED), Tr(STR_SETTINGS_TXT_COULD_NOT_BE), NULL);
+        return false;
+    }
+    ApplyMusic();
+    return true;
+}
+
+static void ToggleMusic()
+{
+    const bool on = !MusicSetting();
+    if (!SetSettingsValue(MUSIC_KEY, on ? "on" : "off"))
+    {
+        ShowMessageUI(Tr(STR_NOT_SAVED), Tr(STR_SETTINGS_TXT_COULD_NOT_BE), NULL);
+        return;
+    }
+    ApplyMusic(); // Omni360's own tracks play until some of yours are added
+}
+
+// Left and right on Music volume: ten steps, stopping at either end.
+static void StepMusicVolume(int step)
+{
+    const int volume = MusicVolumeSetting() + step * 10;
+    if (volume < 10 || volume > 100)
+        return;
+    char value[8];
+    _snprintf(value, sizeof(value), "%d", volume);
+    value[sizeof(value) - 1] = '\0';
+    if (!SetSettingsValue(MUSIC_VOLUME_KEY, value))
+        ShowMessageUI(Tr(STR_NOT_SAVED), Tr(STR_SETTINGS_TXT_COULD_NOT_BE), NULL);
+    ApplyMusic();
+}
+
 static void ToggleGamePageSidebar()
 {
     const bool on = !GamePageSidebarOn();
@@ -17767,6 +18505,24 @@ static void BuildSettingsPage(SettingsPage &page, const Library &lib, const char
     // right change the first two, and the page changes with them.
     if (page.section == SETTINGS_SECTION_PERSONALIZE)
     {
+        // Under four headings, so the page reads as groups and not one long list.
+        AddSettingsRow(page, SETTINGS_VIEW_HEADING, Tr(STR_HEADING_LOOK));
+        // The theme: a whole look, picked from a list - Edit Home changes it
+        // from there.
+        {
+            // Static: the row keeps this pointer and draws from it later.
+            static char inUse[64];
+            ThemeInUse(inUse, sizeof(inUse));
+            AddSettingsRow(page, SETTINGS_VIEW_LINE, Tr(STR_THEME));
+            AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, inUse, SETTINGS_ROW_THEME, Tr(STR_THEMES_HELP));
+        }
+
+        // Everything about Home itself - its games, its background, what's
+        // round its edges - is in Edit Home, on Home.
+        AddSettingsRow(page, SETTINGS_VIEW_LINE, Tr(STR_EDIT_HOME));
+        AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, Tr(STR_EDIT_HOME_BUTTON), SETTINGS_ROW_EDIT_HOME,
+                           Tr(STR_EDIT_HOME_HELP));
+
         {
             // The theme and its accent are in Edit Home, with the colours
             // that start from them.
@@ -17787,28 +18543,50 @@ static void BuildSettingsPage(SettingsPage &page, const Library &lib, const char
             // has covers, as the Store does.
         }
 
-        // The theme: a whole look, picked from a list - Edit Home changes it
-        // from there.
-        {
-            // Static: the row keeps this pointer and draws from it later.
-            static char inUse[64];
-            ThemeInUse(inUse, sizeof(inUse));
-            AddSettingsRow(page, SETTINGS_VIEW_LINE, Tr(STR_THEME));
-            AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, inUse, SETTINGS_ROW_THEME, Tr(STR_THEMES_HELP));
-        }
-
-        // Everything about Home itself - its games, its background, what's
-        // round its edges - is in Edit Home, on Home.
-        AddSettingsRow(page, SETTINGS_VIEW_LINE, Tr(STR_EDIT_HOME));
-        AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, Tr(STR_EDIT_HOME_BUTTON), SETTINGS_ROW_EDIT_HOME,
-                           Tr(STR_EDIT_HOME_HELP));
-
-
+        AddSettingsRow(page, SETTINGS_VIEW_HEADING, Tr(STR_HEADING_SOUND));
         AddSettingsRow(page, SETTINGS_VIEW_LINE, Tr(STR_NAVIGATION_SOUNDS));
         AddSettingsControl(page, SETTINGS_CONTROL_CHECK, NULL, SETTINGS_ROW_SOUNDS,
                            Tr(STR_A_SOFT_TICK_AS_YOU));
         page.rows[page.count - 1].controls[0].on = UiSoundsSetting();
 
+        // Background music: off unless turned on; then which, and how loud.
+        AddSettingsRow(page, SETTINGS_VIEW_LINE, Tr(STR_BACKGROUND_MUSIC));
+        AddSettingsControl(page, SETTINGS_CONTROL_CHECK, NULL, SETTINGS_ROW_MUSIC, Tr(STR_BACKGROUND_MUSIC_HELP));
+        page.rows[page.count - 1].controls[0].on = MusicSetting();
+        if (MusicSetting())
+        {
+            // Static: the rows keep these pointers and draw from them later.
+            static char trackLabel[128];
+            MusicTrackSetting(trackLabel, sizeof(trackLabel));
+            int bundledCount = 0;
+            const OmniTrack *bundled = OmniMusic(&bundledCount);
+            for (int i = 0; i < bundledCount; ++i)
+                if (strcmp(bundled[i].id, trackLabel) == 0)
+                    _snprintf(trackLabel, sizeof(trackLabel), "%s", bundled[i].name);
+            char *dot = strrchr(trackLabel, '.');
+            if (dot != NULL && _stricmp(dot, ".mp3") == 0)
+                *dot = '\0';
+            if (trackLabel[0] == '\0')
+            {
+                _snprintf(trackLabel, sizeof(trackLabel), "%s", Tr(STR_MUSIC_ALL));
+                trackLabel[sizeof(trackLabel) - 1] = '\0';
+            }
+            AddSettingsRow(page, SETTINGS_VIEW_LINE, Tr(STR_MUSIC));
+            AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, trackLabel, SETTINGS_ROW_MUSIC_TRACK, Tr(STR_MUSIC_HELP));
+
+            static char volumeLabel[16];
+            const int volume = MusicVolumeSetting();
+            _snprintf(volumeLabel, sizeof(volumeLabel), "%d%%", volume);
+            volumeLabel[sizeof(volumeLabel) - 1] = '\0';
+            AddSettingsRow(page, SETTINGS_VIEW_LINE, Tr(STR_MUSIC_VOLUME));
+            AddSettingsControl(page, SETTINGS_CONTROL_VALUE, volumeLabel, SETTINGS_ROW_MUSIC_VOLUME,
+                               Tr(STR_MUSIC_VOLUME_HELP));
+            SettingsControlView &v = page.rows[page.count - 1].controls[0];
+            v.valueIndex = volume / 10 - 1;
+            v.valueCount = 10;
+        }
+
+        AddSettingsRow(page, SETTINGS_VIEW_HEADING, Tr(STR_HEADING_STARTUP));
         {
             const int style = StartupStyleSetting();
             AddSettingsRow(page, SETTINGS_VIEW_LINE, Tr(STR_STARTUP_ANIMATION));
@@ -17836,16 +18614,7 @@ static void BuildSettingsPage(SettingsPage &page, const Library &lib, const char
             }
         }
 
-        AddSettingsRow(page, SETTINGS_VIEW_LINE, Tr(STR_GAME_PAGE_SIDEBAR));
-        AddSettingsControl(page, SETTINGS_CONTROL_CHECK, NULL, SETTINGS_ROW_GAME_PAGE_SIDEBAR,
-                           Tr(STR_GAME_PAGE_SIDEBAR_HELP));
-        page.rows[page.count - 1].controls[0].on = GamePageSidebarOn();
-
-        AddSettingsRow(page, SETTINGS_VIEW_LINE, Tr(STR_FILE_TITLE_NAMES));
-        AddSettingsControl(page, SETTINGS_CONTROL_CHECK, NULL, SETTINGS_ROW_FILE_TITLE_NAMES,
-                           Tr(STR_FILE_TITLE_NAMES_HELP));
-        page.rows[page.count - 1].controls[0].on = FileTitleNamesOn();
-
+        AddSettingsRow(page, SETTINGS_VIEW_HEADING, Tr(STR_HEADING_NAVIGATION));
         // What B does on Home, and Back with it in the swap (issue #59).
         {
             const StringId bNames[HOME_B_COUNT] = { STR_EXIT, STR_SYSTEM, STR_EH_NOTHING };
@@ -17857,6 +18626,16 @@ static void BuildSettingsPage(SettingsPage &page, const Library &lib, const char
             c.valueIndex = bOpens;
             c.valueCount = HOME_B_COUNT;
         }
+
+        AddSettingsRow(page, SETTINGS_VIEW_LINE, Tr(STR_GAME_PAGE_SIDEBAR));
+        AddSettingsControl(page, SETTINGS_CONTROL_CHECK, NULL, SETTINGS_ROW_GAME_PAGE_SIDEBAR,
+                           Tr(STR_GAME_PAGE_SIDEBAR_HELP));
+        page.rows[page.count - 1].controls[0].on = GamePageSidebarOn();
+
+        AddSettingsRow(page, SETTINGS_VIEW_LINE, Tr(STR_FILE_TITLE_NAMES));
+        AddSettingsControl(page, SETTINGS_CONTROL_CHECK, NULL, SETTINGS_ROW_FILE_TITLE_NAMES,
+                           Tr(STR_FILE_TITLE_NAMES_HELP));
+        page.rows[page.count - 1].controls[0].on = FileTitleNamesOn();
     }
 
     if (page.section == SETTINGS_SECTION_GENERAL)
@@ -17886,8 +18665,9 @@ static void BuildSettingsPage(SettingsPage &page, const Library &lib, const char
         // The online sign-in after the local one, for Insignia/stealth (#29):
         // off unless wanted, so a liveblock console is never offered Live.
         AddSettingsRow(page, SETTINGS_VIEW_LINE, Tr(STR_SIGN_IN_TO_LIVE));
+        // liveblock is DashLaunch's: not named where it isn't running (#129).
         AddSettingsControl(page, SETTINGS_CONTROL_CHECK, NULL, SETTINGS_ROW_SIGN_IN_LIVE,
-                           Tr(STR_SIGN_IN_TO_LIVE_HELP));
+                           Tr(DashLaunchLoaded() ? STR_SIGN_IN_TO_LIVE_HELP : STR_SIGN_IN_TO_LIVE_HELP_NO_DASHLAUNCH));
         page.rows[page.count - 1].controls[0].on = SignInToLiveSetting();
 
         // SteamGridDB's art in the pickers, with a key of your own. Not shown.
@@ -18041,13 +18821,17 @@ static void BuildSettingsPage(SettingsPage &page, const Library &lib, const char
         // The Xbox Guide's Xbox Home, as Omni360 Home.
         AddSettingsRow(page, SETTINGS_VIEW_HEADING, Tr(STR_HEADING_XBOX_GUIDE));
         AddSettingsRow(page, SETTINGS_VIEW_LINE, Tr(STR_GUIDE_HOME));
-        AddSettingsControl(page, SETTINGS_CONTROL_CHECK, NULL, SETTINGS_ROW_GUIDE_HOME, Tr(STR_GUIDE_HOME_HELP));
+        // These need DashLaunch's plugins: said plainly where it isn't running (#129).
+        const bool dashLaunchHere = DashLaunchLoaded();
+        AddSettingsControl(page, SETTINGS_CONTROL_CHECK, NULL, SETTINGS_ROW_GUIDE_HOME,
+                           Tr(dashLaunchHere ? STR_GUIDE_HOME_HELP : STR_GUIDE_HOME_HELP_NO_DASHLAUNCH));
         page.rows[page.count - 1].controls[0].on = GuideHomeOn();
         AddSettingsRow(page, SETTINGS_VIEW_LINE, Tr(STR_GUIDE_TEMPS));
         AddSettingsControl(page, SETTINGS_CONTROL_CHECK, NULL, SETTINGS_ROW_GUIDE_TEMPS, Tr(STR_GUIDE_TEMPS_HELP));
         page.rows[page.count - 1].controls[0].on = GuideTempsOn();
         AddSettingsRow(page, SETTINGS_VIEW_LINE, Tr(STR_PLAY_TIME));
-        AddSettingsControl(page, SETTINGS_CONTROL_CHECK, NULL, SETTINGS_ROW_PLAY_TIME, Tr(STR_PLAY_TIME_HELP));
+        AddSettingsControl(page, SETTINGS_CONTROL_CHECK, NULL, SETTINGS_ROW_PLAY_TIME,
+                           Tr(dashLaunchHere ? STR_PLAY_TIME_HELP : STR_PLAY_TIME_HELP_NO_DASHLAUNCH));
         page.rows[page.count - 1].controls[0].on = PlayTimeOn();
         {
             static const StringId shortcutNames[TRAINER_MENU_SHORTCUTS] = {
@@ -18057,7 +18841,7 @@ static void BuildSettingsPage(SettingsPage &page, const Library &lib, const char
             const int shortcut = TrainerMenuShortcutSetting();
             AddSettingsRow(page, SETTINGS_VIEW_LINE, Tr(STR_TRAINER_MENU));
             AddSettingsControl(page, SETTINGS_CONTROL_VALUE, Tr(shortcutNames[shortcut]), SETTINGS_ROW_TRAINER_MENU,
-                               Tr(STR_TRAINER_MENU_HELP));
+                               Tr(dashLaunchHere ? STR_TRAINER_MENU_HELP : STR_TRAINER_MENU_HELP_NO_DASHLAUNCH));
             SettingsControlView &c = page.rows[page.count - 1].controls[0];
             c.valueIndex = shortcut;
             c.valueCount = TRAINER_MENU_SHORTCUTS;
@@ -18202,6 +18986,11 @@ static void BuildSettingsPage(SettingsPage &page, const Library &lib, const char
         else
             AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, Tr(STR_CHECK_NOW), SETTINGS_ROW_UPDATES,
                                Tr(STR_ASKS_GITHUB_FOR_THE_LATEST));
+
+        // The release notes log, from the same GitHub releases check.
+        AddSettingsRow(page, SETTINGS_VIEW_LINE, Tr(STR_RELEASE_NOTES));
+        AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, Tr(STR_VIEW), SETTINGS_ROW_RELEASE_NOTES,
+                           Tr(STR_RELEASE_NOTES_HELP));
 
         // What happens at start, on a row of its own - three checkboxes on
         // the Updates row were too many.
@@ -18564,6 +19353,7 @@ static SettingsOutcome RunSettingsRow(SettingsRow row, int arg, Library &lib, ch
     case SETTINGS_ROW_KEYS:         ChangeKeys(outcome); break;
     case SETTINGS_ROW_REMOVE_KEYS:  RemoveKeys(outcome); break;
     case SETTINGS_ROW_UPDATES:      ShowUpdate(); break;
+    case SETTINGS_ROW_RELEASE_NOTES: ShowReleaseLog(); break;
     case SETTINGS_ROW_POWER_ON:     ToggleStartAtPowerOn(); break;
     case SETTINGS_ROW_RUN_SETUP:
     {
@@ -18582,6 +19372,8 @@ static SettingsOutcome RunSettingsRow(SettingsRow row, int arg, Library &lib, ch
     case SETTINGS_ROW_LIBRARY_FOLDER: FolderRowMenu(arg, lib, gamesPath, outcome); break;
     case SETTINGS_ROW_ADD_FOLDER:   AddLibraryFolder(lib, gamesPath, outcome); break;
     case SETTINGS_ROW_SOUNDS:       ToggleUiSounds(); break;
+    case SETTINGS_ROW_MUSIC:        ToggleMusic(); break;
+    case SETTINGS_ROW_MUSIC_TRACK:  PickMusic(); break;
     case SETTINGS_ROW_STARTUP_ANIMATION: PickStartupStyle(); break;
     case SETTINGS_ROW_GAME_PAGE_SIDEBAR: ToggleGamePageSidebar(); break;
     case SETTINGS_ROW_FILE_TITLE_NAMES: ToggleFileTitleNames(); break;
@@ -19263,6 +20055,7 @@ static bool RefreshFeatured()
 static const StoreButtonView kStoreButtons[STORE_BUTTON_COUNT] = {
     { "Homebrew", !HOMEBREW_STORE_OPEN },
     { "Ports", false },
+    { "Themes", false },
     { "XBLA", false },
     { "XBLIG", false },
     { "Original Xbox", false },
@@ -19271,19 +20064,22 @@ static const StoreButtonView kStoreButtons[STORE_BUTTON_COUNT] = {
 // What each will be, for the toast when one's pressed before then.
 #define STORE_BUTTON_HOMEBREW 0
 #define STORE_BUTTON_PORTS 1
-#define STORE_BUTTON_XBLA  2
-#define STORE_BUTTON_XBLIG 3
-#define STORE_BUTTON_XBOX  4
+#define STORE_BUTTON_THEMES 2
+#define STORE_BUTTON_XBLA  3
+#define STORE_BUTTON_XBLIG 4
+#define STORE_BUTTON_XBOX  5
 static const StringId kStoreButtonsSoon[STORE_BUTTON_COUNT] = {
     STR_STORE_SOON_HOMEBREW,
     STR_STORE_BUTTON_PORTS, // never shown: it's open
+    STR_STORE_BUTTON_THEMES, // nor this
     STR_STORE_SOON_XBLA,
     STR_STORE_SOON_XBLIG,
     STR_STORE_SOON_XBOX,
 };
 // The buttons' labels, looked up as they're shown.
 static const StringId kStoreButtonNames[STORE_BUTTON_COUNT] = {
-    STR_STORE_BUTTON_HOMEBREW, STR_STORE_BUTTON_PORTS, STR_STORE_BUTTON_XBLA, STR_STORE_BUTTON_XBLIG, STR_SECTION_XBOX,
+    STR_STORE_BUTTON_HOMEBREW, STR_STORE_BUTTON_PORTS, STR_STORE_BUTTON_THEMES, STR_STORE_BUTTON_XBLA,
+    STR_STORE_BUTTON_XBLIG, STR_SECTION_XBOX,
 };
 
 static const char kStoreLetters[] = "*#ABCDEFGHIJKLMNOPQRSTUVWXYZ"; // STORE_LETTER_ALL first
@@ -21139,9 +21935,10 @@ static bool ReleaseUnpacks(const StoreRelease *release)
 }
 
 // Opens a game's page over the current page - the Store's, or the library's.
-// Redump's language codes ("En, Ja, Fr") as words. Up to three are named;
-// past that, the first two and how many more - six two-letter codes in dim
-// small text said very little.
+// Redump's language codes ("En, Ja, Fr") as words. On a Versions row up to
+// five are named; past that, the first four and how many more - six
+// two-letter codes in dim small text said very little. Y → Details names
+// them all (issue #147).
 static const char *LanguageWord(const char *code)
 {
     static const char *const kCodes[][2] = {
@@ -21159,8 +21956,10 @@ static const char *LanguageWord(const char *code)
 }
 
 // One part of a version's detail: languages turned into words, anything else
-// as it was.
-static void AppendVersionDetailPart(char *out, size_t outSize, const char *part, size_t len)
+// as it was. all: every language named, for the details; otherwise as many
+// as a Versions row has room for.
+static void AppendVersionDetailPart(char *out, size_t outSize, const char *part, size_t len, bool all,
+                                    const char *separator)
 {
     // "En" or "En, Fr, De": two letters, a capital then a small one, by ", ".
     bool languages = len >= 2;
@@ -21171,7 +21970,7 @@ static void AppendVersionDetailPart(char *out, size_t outSize, const char *part,
                     (i + 2 == len || (i + 4 <= len && part[i + 2] == ',' && part[i + 3] == ' '));
         codes++;
     }
-    char piece[160];
+    char piece[320];
     if (!languages)
     {
         _snprintf(piece, sizeof(piece), "%.*s", (int)len, part);
@@ -21180,7 +21979,7 @@ static void AppendVersionDetailPart(char *out, size_t outSize, const char *part,
     {
         char code[3] = "";
         piece[0] = '\0';
-        const int named = codes <= 3 ? codes : 2;
+        const int named = all || codes <= 5 ? codes : 4;
         for (int c = 0; c < named; ++c)
         {
             code[0] = part[c * 4];
@@ -21190,17 +21989,18 @@ static void AppendVersionDetailPart(char *out, size_t outSize, const char *part,
             _snprintf(piece + at, sizeof(piece) - at, "%s%s",
                       c == 0 ? "" : (c == codes - 1 ? " and " : ", "), LanguageWord(code));
         }
-        if (codes > 3)
+        if (named < codes)
         {
             const size_t at = strlen(piece);
-            _snprintf(piece + at, sizeof(piece) - at, " and %d more", codes - 2);
+            _snprintf(piece + at, sizeof(piece) - at, " and %d more", codes - named);
         }
     }
     piece[sizeof(piece) - 1] = '\0';
-    AppendText(out, outSize, STORE_MIDDOT, piece);
+    AppendText(out, outSize, separator, piece);
 }
 
-static void FriendlyVersionDetail(const char *detail, char *out, size_t outSize)
+static void FriendlyVersionDetail(const char *detail, char *out, size_t outSize, bool all = false,
+                                  const char *separator = STORE_MIDDOT)
 {
     out[0] = '\0';
     const char *at = detail;
@@ -21209,7 +22009,7 @@ static void FriendlyVersionDetail(const char *detail, char *out, size_t outSize)
     {
         const char *sep = strstr(at, STORE_MIDDOT);
         const size_t len = sep != NULL ? (size_t)(sep - at) : strlen(at);
-        AppendVersionDetailPart(out, outSize, at, len);
+        AppendVersionDetailPart(out, outSize, at, len, all, separator);
         at = sep != NULL ? sep + sepLen : NULL;
     }
 }
@@ -21382,10 +22182,45 @@ static void VersionPlace(const char *label, char *out, size_t outSize)
         *dot = '\0';
 }
 
+// Y → Details on a Versions row: all of what the row shortens - every
+// language, its edition and notes, its discs and size - and the game's
+// title ID (issue #147). A version's Media ID isn't known until its disc is
+// read, so it isn't here; Y → Details in Games shows it once it's installed.
+static void ShowStoreVersionDetails(int v)
+{
+    const StoreRelease *release = StoreReleaseOf(&g_storeGame, v);
+    if (release == NULL)
+        return;
+    std::string body;
+    char line[400];
+    FriendlyVersionDetail(release->detail, line, sizeof(line), true, "\n");
+    if (line[0] != '\0')
+        body = line;
+    char size[32] = "";
+    FormatBytes(release->size, size, sizeof(size));
+    if (size[0] != '\0')
+    {
+        _snprintf(line, sizeof(line), "%s: %s", Tr(STR_ADDON_SIZE), size);
+        line[sizeof(line) - 1] = '\0';
+        body += (body.empty() ? "" : "\n") + std::string(line);
+    }
+    if (g_storeGame.titleId != 0)
+    {
+        _snprintf(line, sizeof(line), "%s: %08lX", Tr(STR_ADDON_TITLE_ID), g_storeGame.titleId);
+        line[sizeof(line) - 1] = '\0';
+        body += (body.empty() ? "" : "\n") + std::string(line);
+    }
+    char heading[256];
+    _snprintf(heading, sizeof(heading), "%s" STORE_MIDDOT "%s", g_storeGame.name, release->label);
+    heading[sizeof(heading) - 1] = '\0';
+    ShowAlertUI(heading, body.c_str(), Tr(STR_STORE_VERSION_DETAILS_FOOT), NULL, NULL);
+}
+
 // The Versions button on a game page: its versions, in the same dialog as
 // its DLC and title updates - the game's name, a tick on the one Install
 // installs, and under each whether it's the one installed, its languages and
-// notes with its size. A picks the one to install.
+// notes with its size. A picks the one to install; Y shows all of a
+// version's details.
 static void ChooseStoreVersion(Shell &shell)
 {
     const int count = StoreVersionCount();
@@ -21409,8 +22244,17 @@ static void ChooseStoreVersion(Shell &shell)
     }
     char heading[192];
     TrFormat(heading, sizeof(heading), STR_DIALOG_VERSIONS_FOR, g_storeGame.name);
-    const int picked = ShowAlertListExUI(heading, Tr(STR_STORE_VERSIONS_TICKED), labels, rowNotes, count,
-                                         shell.storeVersionChosen, icons, NULL, true);
+    int picked = -1, focus = shell.storeVersionChosen;
+    for (;;)
+    {
+        bool details = false;
+        picked = ShowAlertListYActionUI(heading, Tr(STR_STORE_VERSIONS_TICKED), labels, rowNotes, count, focus, true,
+                                        TrW(STR_GAME_DETAILS), &details, icons);
+        if (picked < 0 || !details)
+            break;
+        ShowStoreVersionDetails(picked);
+        focus = picked; // back on the row it was opened from
+    }
     if (picked >= 0)
     {
         // Back on Install, which now speaks for it: the next A installs it.
@@ -22787,8 +23631,10 @@ static StoreGameView MakeStoreGameView(Shell &shell, const Library &lib)
     g_gameHasAbout = !view.loading;
     {
         const char *text = (view.description != NULL && view.description[0] != '\0') ? view.description
-                           : StoreCatalogBlocked()
+                           : StoreCatalogBlocked() && LivestrongOn()
                                ? Tr(view.unavailable ? STR_STORE_LIVE_BLOCKED_NO_FILE : STR_STORE_LIVE_BLOCKED)
+                           : StoreCatalogBlocked()
+                               ? Tr(view.unavailable ? STR_STORE_CATALOG_UNREACHABLE_NO_FILE : STR_STORE_CATALOG_UNREACHABLE)
                                : Tr(view.unavailable ? STR_STORE_NO_ENTRY_NO_FILE : STR_STORE_NO_ENTRY);
         strncpy(g_gameAbout, text, sizeof(g_gameAbout) - 1);
         g_gameAbout[sizeof(g_gameAbout) - 1] = '\0';
@@ -23097,10 +23943,27 @@ static bool PickGamesFolder(const char *name, const char *gamesPath, bool asFold
 // installed or on its way, in disc order, queued for GameInstaller. One that's
 // unpacked on the console asks first, as it takes a lot longer. True if that
 // question took over the screen.
+// Whether X on Install offers the game with its title update and DLC: a
+// 360 disc game's version that isn't in yet, to download - not from a disc
+// in the drive, which Install takes instead.
+static bool StoreOffersEverything(const Shell &shell, const Library &lib)
+{
+    if (g_storeArcade != NULL || StoreGameIsXbox() || shell.page != SHELL_PAGE_STORE || g_storeGame.titleId == 0 ||
+        StoreVersionCount() == 0 || DiscInDriveFor(shell, g_storeGame.titleId))
+        return false;
+    float fraction = 0.0f;
+    bool partial = false;
+    return StoreVersionState(lib, shell.storeVersionChosen, &fraction, &partial) == STORE_INSTALL_AVAILABLE;
+}
+
+// ask false: no "Added to the queue" question once it's in - *added says
+// how many discs went in, for Install everything to ask once for all of it.
 static bool InstallStoreVersion(const Shell &shell, const Library &lib, const char *gamesPath, const char *authHeader,
-                                bool *viewQueue)
+                                bool *viewQueue, bool ask = true, int *addedOut = NULL)
 {
     *viewQueue = false;
+    if (addedOut != NULL)
+        *addedOut = 0;
     if (g_storeArcade != NULL)
     {
         *viewQueue = InstallArcadeGame(authHeader);
@@ -23263,6 +24126,10 @@ static bool InstallStoreVersion(const Shell &shell, const Library &lib, const ch
         ShowShellToast(Tr(STR_COULDNT_ADD_IT), Tr(STR_THE_GAME_INSTALLER_ISNT_RUNNING), UI_TOAST_ERROR);
     else if (added > 0)
     {
+        if (addedOut != NULL)
+            *addedOut = added;
+        if (!ask)
+            return true;
         char message[192];
         if (added > 1)
             TrFormat(message, sizeof(message), STR_DISCS_OF, TrNum(added), g_storeGame.name);
@@ -23275,6 +24142,160 @@ static bool InstallStoreVersion(const Shell &shell, const Library &lib, const ch
     else
         ShowShellToast(Tr(STR_ALREADY_IN_THE_QUEUE), g_storeGame.name, UI_TOAST_INFO);
     return unpacks || compilation;
+}
+
+// Whether a title update's region ("World", "USA, Europe", none) is one the
+// version's label ("USA, Europe  ·  2 discs") has.
+static bool UpdateFitsVersion(const char *updateRegion, const char *versionLabel)
+{
+    if (updateRegion[0] == '\0' || strstr(updateRegion, "World") != NULL)
+        return true;
+    char region[64];
+    _snprintf(region, sizeof(region), "%s", updateRegion);
+    region[sizeof(region) - 1] = '\0';
+    for (char *part = strtok(region, ","); part != NULL; part = strtok(NULL, ","))
+    {
+        while (*part == ' ')
+            ++part;
+        if (*part != '\0' && strstr(versionLabel, part) != NULL)
+            return true;
+    }
+    return false;
+}
+
+// A title update's language, where its name has one - "Halo 3 (World) (De)
+// (v3).zip" is the German copy's: "De". Empty for one for every language.
+static void UpdateLanguage(const char *fileName, char out[3])
+{
+    out[0] = '\0';
+    for (const char *at = strchr(fileName, '('); at != NULL; at = strchr(at + 1, '('))
+    {
+        if (isupper((unsigned char)at[1]) && islower((unsigned char)at[2]) && at[3] == ')')
+        {
+            out[0] = at[1];
+            out[1] = at[2];
+            out[2] = '\0';
+            return;
+        }
+    }
+}
+
+// A version's first language, from its detail's codes ("En, Fr, De"): "En".
+// Empty if the detail names none.
+static void VersionFirstLanguage(const char *detail, char out[3])
+{
+    out[0] = '\0';
+    const size_t sepLen = strlen(STORE_MIDDOT);
+    for (const char *at = detail; at != NULL && *at != '\0';)
+    {
+        if (isupper((unsigned char)at[0]) && islower((unsigned char)at[1]) &&
+            (at[2] == '\0' || at[2] == ',' || strncmp(at + 2, STORE_MIDDOT, sepLen) == 0))
+        {
+            out[0] = at[0];
+            out[1] = at[1];
+            out[2] = '\0';
+            return;
+        }
+        const char *sep = strstr(at, STORE_MIDDOT);
+        at = sep != NULL ? sep + sepLen : NULL;
+    }
+}
+
+// X on Install (issue #145): the version, then its newest title update and
+// its DLC from Internet Archive, all in the Queue at once, and one question
+// about going there. Only what matches the game's whole name is taken - a
+// lower score is another game's as often as not - and the title update only
+// for this version's region; anything not found is said, so Title updates
+// and DLC on the page are where to look further. A title update's Media ID
+// isn't known until the game is in, so the region is the best there is here.
+static bool InstallStoreEverything(Shell &shell, const Library &lib, const char *gamesPath, bool &haveAuth,
+                                   char *authHeader, unsigned long long authHeaderSize, bool *viewQueue)
+{
+    int added = 0;
+    if (!InstallStoreVersion(shell, lib, gamesPath, authHeader, viewQueue, false, &added) || added == 0)
+        return true; // a question, or a toast, said why not
+    const StoreRelease *release = StoreReleaseOf(&g_storeGame, shell.storeVersionChosen);
+    char edition[128] = "";
+    ReleaseEdition(release, edition, sizeof(edition));
+    const unsigned long titleId = g_storeGame.titleId;
+    char addOns[MAX_TEXT_LENGTH];
+    AddOnsPathFor(titleId, addOns, sizeof(addOns));
+    std::string message = g_storeGame.name;
+    char line[256];
+
+    // The title update: the newest for this version's region - one for
+    // every language first, else one in the version's own first language.
+    // Some games have one a language (Halo 3's German, French...).
+    static TitleUpdateMatch updates[MAX_TITLE_UPDATE_MATCHES];
+    const int updateCount = SearchArchiveTitleUpdates(g_storeGame.name, edition, updates, MAX_TITLE_UPDATE_MATCHES);
+    char ownLanguage[3];
+    VersionFirstLanguage(release != NULL && release->detail != NULL ? release->detail : "", ownLanguage);
+    int update = -1;
+    for (int pass = 0; pass < 2 && update < 0; ++pass)
+    {
+        for (int i = 0; i < updateCount && update < 0; ++i)
+        {
+            char language[3];
+            UpdateLanguage(updates[i].filename, language);
+            const bool languageFits = pass == 0 ? language[0] == '\0'
+                                                : language[0] != '\0' && strcmp(language, ownLanguage) == 0;
+            if (updates[i].score == 100 && languageFits &&
+                UpdateFitsVersion(updates[i].region, release != NULL ? release->label : ""))
+                update = i; // sorted by score, then newest first
+        }
+    }
+    if (update >= 0 && EnsureAuthHeader(haveAuth, authHeader, authHeaderSize))
+    {
+        const TitleUpdateMatch &u = updates[update];
+        const EnqueueResult queued = EnqueueTitleUpdate(u, g_storeGame.name, titleId, authHeader, addOns);
+        char name[96];
+        if (u.version > 0)
+            TrFormat(name, sizeof(name), STR_TU_NUMBERED, TrNum(u.version));
+        else
+            _snprintf(name, sizeof(name), "%s", u.filename);
+        name[sizeof(name) - 1] = '\0';
+        if (u.region[0] != '\0')
+            AppendText(name, sizeof(name), STORE_MIDDOT, u.region);
+        TrFormat(line, sizeof(line),
+                 queued == ENQUEUE_ADDED || queued == ENQUEUE_ALREADY_QUEUED ? STR_EVERYTHING_TU : STR_EVERYTHING_TU_FULL,
+                 name);
+    }
+    else
+        TrFormat(line, sizeof(line), updateCount < 0 && updateCount != -2 ? STR_EVERYTHING_TU_NO_ANSWER
+                                                                          : STR_EVERYTHING_NO_TU);
+    line[sizeof(line) - 1] = '\0';
+    message += std::string("\n") + line;
+
+    // The DLC: the pack whose name has all of the game's, the shortest of
+    // them - "Halo 3" is in "Halo 3 ODST" too.
+    static DlcRarMatch packs[MAX_DLC_RAR_MATCHES];
+    const int packCount = SearchArchiveDlc(g_storeGame.name, edition, packs, MAX_DLC_RAR_MATCHES);
+    int pack = -1;
+    for (int i = 0; i < packCount; ++i)
+    {
+        if (packs[i].score == 100 && (pack < 0 || strlen(packs[i].filename) < strlen(packs[pack].filename)))
+            pack = i;
+    }
+    if (pack >= 0 && EnsureAuthHeader(haveAuth, authHeader, authHeaderSize))
+    {
+        DlcRarMatch whole = packs[pack];
+        whole.pickOf = 0; // all of it
+        memset(whole.picks, 0, sizeof(whole.picks));
+        const EnqueueResult queued = EnqueueDlcPack(whole, g_storeGame.name, titleId, authHeader, addOns);
+        char name[MAX_PATH];
+        DlcPackDisplayName(whole.filename, name, sizeof(name));
+        TrFormat(line, sizeof(line),
+                 queued == ENQUEUE_ADDED || queued == ENQUEUE_ALREADY_QUEUED ? STR_EVERYTHING_DLC : STR_EVERYTHING_DLC_FULL,
+                 name);
+    }
+    else
+        TrFormat(line, sizeof(line), packCount < 0 && packCount != -2 ? STR_EVERYTHING_DLC_NO_ANSWER
+                                                                      : STR_EVERYTHING_NO_DLC);
+    line[sizeof(line) - 1] = '\0';
+    message += std::string("\n") + line;
+
+    *viewQueue = AskViewQueue(message.c_str(), titleId);
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -23328,9 +24349,24 @@ static unsigned long g_featuredHomebrewChanges = (unsigned long)-1;
 // the catalog. Otherwise every featured one but them.
 static bool g_homebrewPorts = false;
 
-// The page's rows that have something in them, in order, as last drawn.
-static int g_homebrewShownRows[HOMEBREW_ROW_COUNT];
+// The Ports page's grid under the featured tiles: every port, A to Z by
+// name - g_portOrder their places in g_featuredHomebrew - as one row,
+// HOMEBREW_ROW_FEATURED, whose place is which of them; drawn a screen's
+// width (StoreRowTilesAcross) a row.
+static int g_portOrder[FEATURED_HOMEBREW_MAX];
+static StoreTileView g_portGridTiles[FEATURED_HOMEBREW_MAX];
+static bool g_portGridInstalled[FEATURED_HOMEBREW_MAX];
+
+static bool HomebrewGrid()
+{
+    return g_homebrewPorts;
+}
+
+// The page's rows that have something in them, in order, as last drawn -
+// the grid's once a row of it - and the first of the grid's, or -1.
+static int g_homebrewShownRows[STORE_ROWS_MAX];
 static int g_homebrewShownCount = 0;
+static int g_homebrewGridFirst = -1;
 
 // Where an item of kind installs. *isSet: it's a folder from Settings, not
 // the usual one.
@@ -23387,6 +24423,8 @@ static int HomebrewRowCount(int row)
 {
     if (row == HOMEBREW_ROW_HERO)
         return g_featuredHomebrewCount < STORE_FEATURED_MAX ? g_featuredHomebrewCount : STORE_FEATURED_MAX;
+    if (row == HOMEBREW_ROW_FEATURED && HomebrewGrid())
+        return g_featuredHomebrewCount; // all of them, A to Z
     if (row == HOMEBREW_ROW_FEATURED)
         return g_featuredHomebrewCount > STORE_FEATURED_MAX ? g_featuredHomebrewCount - STORE_FEATURED_MAX : 0;
     if (row < HOMEBREW_ROW_KINDS || row >= HOMEBREW_ROW_COUNT || g_homebrewPorts)
@@ -23443,35 +24481,60 @@ static void TakeFeaturedHomebrew()
         tile.letter = 0;
         tile.indie = false;
     }
+    // A to Z, for the Ports page's grid.
+    for (int i = 0; i < count; ++i)
+    {
+        int at = i;
+        while (at > 0 && _stricmp(g_featuredHomebrew[g_portOrder[at - 1]].name, g_featuredHomebrew[i].name) > 0)
+        {
+            g_portOrder[at] = g_portOrder[at - 1];
+            at--;
+        }
+        g_portOrder[at] = i;
+    }
+    for (int i = 0; i < count; ++i)
+        g_portGridTiles[i] = g_featuredHomebrewTiles[g_portOrder[i]];
     NameHomebrewCovers();
     RefreshHomebrewPage(); // which of them are installed
 }
 
-// A port's game, in its folder: the first type's file, by the name it's
+// A port's game, in its folder: each file's first type, by the name it's
 // given or any of that type - and no zip still waiting to be unpacked. Until
 // then the port is only half in.
 static bool PortGameThere(const FeaturedHomebrew &port, const char *kindFolder)
 {
+    if (port.gameCount == 0)
+        return true; // a port that brings its own
     char path[MAX_TEXT_LENGTH + 160];
-    _snprintf(path, sizeof(path), "%s\\%s\\Omni360-game.zip", kindFolder, port.folder);
-    path[sizeof(path) - 1] = '\0';
-    if (GetFileAttributesA(path) != (DWORD)-1) // INVALID_FILE_ATTRIBUTES, which the XDK lacks
-        return false;
+    for (int i = 0; i < port.gameCount; ++i)
+    {
+        char nth[8] = "";
+        if (i > 0)
+            _snprintf(nth, sizeof(nth), "%d", i + 1);
+        _snprintf(path, sizeof(path), "%s\\%s\\Omni360-game%s.zip", kindFolder, port.folder, nth);
+        path[sizeof(path) - 1] = '\0';
+        if (GetFileAttributesA(path) != (DWORD)-1) // INVALID_FILE_ATTRIBUTES, which the XDK lacks
+            return false;
+    }
     _snprintf(path, sizeof(path), "%s\\%s", kindFolder, port.folder);
     path[sizeof(path) - 1] = '\0';
-    if (PortGameNoted(path, port.gameUrl))
+    if (PortGameNoted(path, port.games[0].url))
         return true; // even once the port has made its own files of it
-    if (port.gameSaveAs[0] != '\0')
-        _snprintf(path, sizeof(path), "%s\\%s\\%s", kindFolder, port.folder, port.gameSaveAs);
-    else
-        _snprintf(path, sizeof(path), "%s\\%s\\*%.*s", kindFolder, port.folder,
-                  (int)strcspn(port.gameTypes, ";"), port.gameTypes);
-    path[sizeof(path) - 1] = '\0';
-    WIN32_FIND_DATAA found;
-    HANDLE h = FindFirstFileA(path, &found);
-    if (h == INVALID_HANDLE_VALUE)
-        return false;
-    FindClose(h);
+    for (int i = 0; i < port.gameCount; ++i)
+    {
+        const PortGameFile &game = port.games[i];
+        if (game.saveAs[0] != '\0')
+            _snprintf(path, sizeof(path), "%s\\%s\\%s", kindFolder, port.folder, game.saveAs);
+        else
+            _snprintf(path, sizeof(path), "%s\\%s\\*%.*s", kindFolder, port.folder, (int)strcspn(game.types, ";"),
+                      game.types);
+        path[sizeof(path) - 1] = '\0';
+        WIN32_FIND_DATAA found;
+        HANDLE h = FindFirstFileA(path, &found);
+        if (h == INVALID_HANDLE_VALUE)
+            return false;
+        FindClose(h);
+    }
     return true;
 }
 
@@ -23587,11 +24650,38 @@ static StoreRowsView MakeHomebrewView(const Shell &shell)
     // which have nothing until featured.json has been read - and focus on
     // the same row's place among them, or the first.
     g_homebrewShownCount = 0;
+    g_homebrewGridFirst = -1;
     view.focusRow = 0;
+    const int across = StoreRowTilesAcross();
     for (int r = HOMEBREW_ROW_FEATURED; r < HOMEBREW_ROW_COUNT; ++r)
     {
         if (HomebrewRowCount(r) == 0)
             continue;
+        if (r == HOMEBREW_ROW_FEATURED && HomebrewGrid())
+        {
+            // Every port, A to Z, a screen's width a row; only the first
+            // one named.
+            const int count = HomebrewRowCount(r);
+            for (int i = 0; i < count; ++i)
+                g_portGridInstalled[i] = g_featuredHomebrewInstalled[g_portOrder[i]];
+            g_homebrewGridFirst = g_homebrewShownCount;
+            for (int start = 0; start < count && g_homebrewShownCount < STORE_ROWS_MAX; start += across)
+            {
+                const int v = g_homebrewShownCount++;
+                g_homebrewShownRows[v] = r;
+                StoreRowView &row = view.rows[v];
+                row.name = start == 0 ? Tr(STR_PORTS_A_TO_Z) : NULL;
+                row.tiles = &g_portGridTiles[start];
+                row.count = count - start < across ? count - start : across;
+                row.scroll = 0;
+                view.installed[v] = &g_portGridInstalled[start];
+                if (r == shell.homebrewRow && shell.homebrewPlace >= start && shell.homebrewPlace < start + across)
+                    view.focusRow = v;
+            }
+            continue;
+        }
+        if (g_homebrewShownCount >= STORE_ROWS_MAX)
+            break;
         const int v = g_homebrewShownCount++;
         g_homebrewShownRows[v] = r;
         StoreRowView &row = view.rows[v];
@@ -23614,8 +24704,11 @@ static StoreRowsView MakeHomebrewView(const Shell &shell)
             view.focusRow = v;
     }
     view.rowCount = g_homebrewShownCount;
+    view.grid = g_homebrewGridFirst >= 0;
     // On the tiles, the rows keep where they are.
     view.focusPlace = onHero ? view.rows[view.focusRow].scroll : shell.homebrewPlace;
+    if (!onHero && g_homebrewGridFirst >= 0 && shell.homebrewRow == HOMEBREW_ROW_FEATURED)
+        view.focusPlace = shell.homebrewPlace % across; // its column in the grid's row
     view.scroll = shell.homebrewScroll;
     view.focused = !shell.sidebarFocused;
     return view;
@@ -23627,7 +24720,11 @@ static void KeepHomebrewView(Shell &shell, const StoreRowsView &view)
 {
     shell.homebrewScroll = view.scroll;
     for (int v = 0; v < g_homebrewShownCount; ++v)
+    {
+        if (g_homebrewShownRows[v] == HOMEBREW_ROW_FEATURED && g_homebrewGridFirst >= 0)
+            continue; // the grid's rows don't scroll
         shell.homebrewRowScroll[g_homebrewShownRows[v]] = view.rows[v].scroll;
+    }
     if (view.featuredFocus >= 0)
     {
         shell.homebrewRow = HOMEBREW_ROW_HERO;
@@ -23637,6 +24734,8 @@ static void KeepHomebrewView(Shell &shell, const StoreRowsView &view)
     {
         shell.homebrewRow = g_homebrewShownRows[view.focusRow];
         shell.homebrewPlace = view.focusPlace;
+        if (shell.homebrewRow == HOMEBREW_ROW_FEATURED && g_homebrewGridFirst >= 0)
+            shell.homebrewPlace = (view.focusRow - g_homebrewGridFirst) * StoreRowTilesAcross() + view.focusPlace;
     }
 }
 
@@ -23683,12 +24782,20 @@ static void ShowHomebrewDetails(Shell &shell, const HomebrewShown &item)
         AppendText(facts, sizeof(facts), STORE_MIDDOT, item.size);
     if (facts[0] != '\0')
         body = std::string(facts) + "\n\n" + body;
-    if (item.port != NULL)
+    if (item.port != NULL && item.port->gameCount > 0)
     {
-        // The game it plays, which no other way of getting a port brings.
+        // The game it plays, which no other way of getting a port brings:
+        // its size all its files together, if each one's is known.
         char game[200], zipSize[32] = "";
-        if (item.port->gameZipSize > 0)
-            FormatBytes(item.port->gameZipSize, zipSize, sizeof(zipSize));
+        unsigned long long total = 0;
+        bool known = true;
+        for (int i = 0; i < item.port->gameCount; ++i)
+        {
+            total += item.port->games[i].zipSize;
+            known = known && item.port->games[i].zipSize > 0;
+        }
+        if (known)
+            FormatBytes(total, zipSize, sizeof(zipSize));
         if (zipSize[0] != '\0')
             TrFormat(game, sizeof(game), STR_PORT_PLAYS_SIZE, item.port->gameName, zipSize);
         else
@@ -23733,7 +24840,7 @@ static void ShowHomebrewDetails(Shell &shell, const HomebrewShown &item)
     // A port's game comes from Internet Archive, which wants the keys - asked
     // for here if there are none, as any download from it does.
     char auth[IAS3_AUTH_HEADER_MAX] = "";
-    if (item.port != NULL && !GetArchiveOrgAuthHeader(auth, sizeof(auth)))
+    if (item.port != NULL && item.port->gameCount > 0 && !GetArchiveOrgAuthHeader(auth, sizeof(auth)))
         return;
 
     if (!set)
@@ -23757,12 +24864,8 @@ static void ShowHomebrewDetails(Shell &shell, const HomebrewShown &item)
     {
         const FeaturedHomebrew &port = *item.port;
         memcpy(spec.unpack, port.unpack, sizeof(spec.unpack));
-        memcpy(spec.gameUrl, port.gameUrl, sizeof(spec.gameUrl));
-        memcpy(spec.gameTypes, port.gameTypes, sizeof(spec.gameTypes));
-        memcpy(spec.gameSaveAs, port.gameSaveAs, sizeof(spec.gameSaveAs));
-        spec.gameSize = port.gameSize;
-        spec.gameCrc = port.gameCrc;
-        spec.gameZipSize = port.gameZipSize;
+        memcpy(spec.games, port.games, sizeof(spec.games));
+        spec.gameCount = port.gameCount;
     }
     ReportEnqueue(EnqueueHomebrew(spec, auth), item.title);
 }
@@ -23802,7 +24905,20 @@ static void ShowFeaturedHomebrew(Shell &shell, int index)
     if (item.size > 0)
         FormatBytes(item.size, size, sizeof(size));
     char from[200];
-    if (item.release == FEATURED_RELEASE_FOUND && item.published[0] != '\0')
+    if (item.repo[0] == '\0')
+    {
+        // A port on Internet Archive: its item, the part of the address
+        // after download/.
+        char archived[96];
+        const char *id = item.url + 29; // "https://archive.org/download/"
+        _snprintf(archived, sizeof(archived), "%.*s", (int)strcspn(id, "/"), id);
+        archived[sizeof(archived) - 1] = '\0';
+        if (item.published[0] != '\0')
+            TrFormat(from, sizeof(from), STR_HOMEBREW_FROM_ARCHIVE_ON, archived, item.published);
+        else
+            TrFormat(from, sizeof(from), STR_HOMEBREW_FROM_ARCHIVE, archived);
+    }
+    else if (item.release == FEATURED_RELEASE_FOUND && item.published[0] != '\0')
         TrFormat(from, sizeof(from), STR_HOMEBREW_FROM_GITHUB_ON, item.repo, item.published);
     else
         TrFormat(from, sizeof(from), STR_HOMEBREW_FROM_GITHUB, item.repo);
@@ -23861,6 +24977,11 @@ static bool ActOnStoreFocus(Shell &shell)
             OpenHomebrew(shell, false);
         else if (i - STORE_FOCUS_BUTTONS == STORE_BUTTON_PORTS)
             OpenHomebrew(shell, true);
+        else if (i - STORE_FOCUS_BUTTONS == STORE_BUTTON_THEMES)
+        {
+            RunThemeStore();
+            ResyncUiInput();
+        }
         else
             ShowShellToast(Tr(STR_COMING_SOON), Tr(kStoreButtonsSoon[i - STORE_FOCUS_BUTTONS]), UI_TOAST_INFO);
     }
@@ -25433,13 +26554,22 @@ static int CarouselOrder(const Library &lib, int *out, int most)
             cached[cachedCount++] = g;
         }
         const int games = cachedCount;
+        // Favourites and a collection take apps from every page, by their marks.
+        const bool byMarks = g_shelvesRead && (show == CAROUSEL_SHOW_FAVOURITES || ShowIsCollection(show));
         for (int sh = 0; sh < SHELF_COUNT; ++sh)
         {
-            if (!ShowTakesShelf(show, sh))
+            if (!byMarks && !ShowTakesShelf(show, sh))
                 continue;
             for (int i = 0; i < g_shelves[sh].count && cachedCount < HOME_TILES_MAX; ++i)
             {
                 const InstalledGame &app = g_shelves[sh].items[i];
+                if (IsHidden(app.titleId, app.displayName))
+                    continue; // off Home; its page keeps it
+                if (show == CAROUSEL_SHOW_FAVOURITES && !IsFavourite(app.titleId, app.displayName))
+                    continue;
+                if (ShowIsCollection(show) &&
+                    !InCollection((unsigned long)(show - CAROUSEL_SHOW_COLLECTION), app.titleId, app.displayName))
+                    continue;
                 unsigned long long t = 0;
                 if (g_carouselOrder == 1)
                 {
@@ -26496,7 +27626,7 @@ static bool PickFileFromDrives(const char *heading, const char *empty, bool (*ac
             {
                 if (_stricmp(entries[i].name, cameFrom) == 0)
                     focus = count;
-                icons[count] = _strnicmp(entries[i].name, "Usb", 3) == 0 ? UI_ICON_USB : UI_ICON_DRIVE;
+                icons[count] = DriveListIcon(entries[i].name);
                 labels[count] = entries[i].name;
                 notes[count++] = DriveKind(entries[i].name);
             }
@@ -28818,40 +29948,92 @@ static void ShelfItemOptions(Shelf &shelf)
     _snprintf(shown, sizeof(shown), "%s", ShownName(item));
     shown[sizeof(shown) - 1] = '\0';
     const bool renamed = RenamedTo(titleId, name) != NULL;
+    const bool favourite = IsFavourite(titleId, name);
+    const bool hidden = IsHidden(titleId, name);
 
-    // Rename, Use the original name when it's renamed, then Change cover,
-    // background and logo - a game's, kept by its cover's key (#77).
-    const char *labels[6] = { Tr(STR_RENAME), Tr(STR_USE_THE_ORIGINAL_NAME), Tr(STR_CHANGE_COVER),
-                              Tr(STR_CHANGE_BACKGROUND), Tr(STR_CHANGE_LOGO), Tr(STR_GAME_DETAILS) };
-    int icons[6] = { UI_ICON_PENCIL, UI_ICON_UNDO, UI_ICON_COVER, UI_ICON_BACKGROUND, UI_ICON_LOGO, UI_ICON_FILE };
-    const int coverRow = renamed ? 2 : 1;
-    if (!renamed)
+    // As a game's Options have them, less what only a game has: favourite,
+    // a collection, its name, its art (by its cover's key, #77), its details,
+    // and hiding it - from Home's carousels; its own page keeps it, to start
+    // or show again.
+    enum
     {
-        for (int i = 1; i < 5; ++i)
-        {
-            labels[i] = labels[i + 1];
-            icons[i] = icons[i + 1];
-        }
-    }
+        APP_FAVOURITE,
+        APP_COLLECTIONS,
+        APP_RENAME,
+        APP_ORIGINAL_NAME,
+        APP_CHANGE_COVER,
+        APP_CHANGE_BACKGROUND,
+        APP_CHANGE_LOGO,
+        APP_HIDE,
+        APP_DETAILS,
+        APP_OPTION_COUNT
+    };
+    const char *labels[APP_OPTION_COUNT];
+    int icons[APP_OPTION_COUNT], options[APP_OPTION_COUNT];
+    int count = 0;
+#define ADD_APP_OPTION(option, label, icon)                                                                            \
+    do                                                                                                                 \
+    {                                                                                                                  \
+        labels[count] = (label);                                                                                       \
+        icons[count] = (icon);                                                                                         \
+        options[count++] = (option);                                                                                   \
+    } while (0)
+    ADD_APP_OPTION(APP_FAVOURITE, Tr(favourite ? STR_REMOVE_FROM_FAVOURITES : STR_ADD_TO_FAVOURITES), UI_ICON_STAR);
+    ADD_APP_OPTION(APP_COLLECTIONS, Tr(STR_ADD_TO_COLLECTION), UI_ICON_FOLDER);
+    ADD_APP_OPTION(APP_RENAME, Tr(STR_RENAME), UI_ICON_PENCIL);
+    if (renamed)
+        ADD_APP_OPTION(APP_ORIGINAL_NAME, Tr(STR_USE_THE_ORIGINAL_NAME), UI_ICON_UNDO);
+    ADD_APP_OPTION(APP_CHANGE_COVER, Tr(STR_CHANGE_COVER), UI_ICON_COVER);
+    ADD_APP_OPTION(APP_CHANGE_BACKGROUND, Tr(STR_CHANGE_BACKGROUND), UI_ICON_BACKGROUND);
+    ADD_APP_OPTION(APP_CHANGE_LOGO, Tr(STR_CHANGE_LOGO), UI_ICON_LOGO);
+    ADD_APP_OPTION(APP_HIDE, Tr(hidden ? STR_APP_UNHIDE : STR_APP_HIDE), hidden ? UI_ICON_SHOW : UI_ICON_HIDE);
+    ADD_APP_OPTION(APP_DETAILS, Tr(STR_GAME_DETAILS), UI_ICON_FILE);
+#undef ADD_APP_OPTION
     const unsigned long key = shelf.coverKeys[shelf.selected];
     char message[320] = "";
     if (renamed)
         TrFormat(message, sizeof(message), STR_ORIGINALLY, name);
     message[sizeof(message) - 1] = '\0';
     HoldDialogBackdrop();
-    const int picked = ShowAlertListUI(shown, message, labels, NULL, coverRow + 4, 0, icons);
-    if (picked == coverRow)
+    const int picked = ShowAlertListUI(shown, message, labels, NULL, count, 0, icons);
+    const int option = picked >= 0 && picked < count ? options[picked] : -1;
+    if (option == APP_CHANGE_COVER)
         ChangeGameCover(key, shown); // its cover is asked for by this key
-    else if (picked == coverRow + 1 || picked == coverRow + 2)
-        ChangeGameArt(key, shown, picked == coverRow + 2);
-    else if (picked == coverRow + 3)
+    else if (option == APP_CHANGE_BACKGROUND || option == APP_CHANGE_LOGO)
+        ChangeGameArt(key, shown, option == APP_CHANGE_LOGO);
+    else if (option == APP_DETAILS)
         ShowGameDetails(item, shown); // Open in file manager: the caller opens it
+    else if (option == APP_COLLECTIONS)
+    {
+        ChooseCollections(titleId, name, shown);
+        g_marksVersion++;
+    }
     ReleaseDialogBackdrop();
-    if (picked < 0 || picked >= coverRow)
+    if (option == APP_FAVOURITE || option == APP_HIDE)
+    {
+        const bool saved = option == APP_FAVOURITE ? SetFavourite(titleId, name, !favourite)
+                                                   : SetHidden(titleId, name, !hidden);
+        g_marksVersion++;
+        if (!saved)
+            ShowShellToast(Tr(STR_NOT_SAVED), Tr(STR_GAMEMARKS_TXT_COULD_NOT_BE), UI_TOAST_ERROR);
+        else if (option == APP_FAVOURITE)
+            ShowShellToast(Tr(favourite ? STR_REMOVED_FROM_FAVOURITES : STR_ADDED_TO_FAVOURITES), shown,
+                           UI_TOAST_SUCCESS);
+        else if (hidden)
+            ShowShellToast(Tr(STR_APP_UNHIDDEN), shown, UI_TOAST_SUCCESS);
+        else
+        {
+            char where[400];
+            TrFormat(where, sizeof(where), STR_APP_HIDDEN_WHERE, shown);
+            ShowShellToast(Tr(STR_GAME_HIDDEN), where, UI_TOAST_SUCCESS);
+        }
+        return;
+    }
+    if (option != APP_RENAME && option != APP_ORIGINAL_NAME)
         return;
 
     bool saved = true;
-    if (picked == 0)
+    if (option == APP_RENAME)
     {
         WCHAR current[128];
         Utf8ToWideText(shown, current, 128);
@@ -30170,6 +31352,18 @@ static unsigned long IndieJobCoverKey(const QueueJobSnapshot &job)
     return (game != NULL && ArcadeSetOf(game) == ARCADE_XBLIG) ? IndieCoverKey(game->name) : byName;
 }
 
+// A job's cover key: a homebrew's or port's by its folder - its gameName is
+// where it went ("Hdd1:\Ports\Crash Team Racing"), for its card's second
+// line - as the Store shows it; anything else's as IndieJobCoverKey has it.
+static unsigned long QueueJobCoverKey(const QueueJobSnapshot &job)
+{
+    if (job.kind != QUEUE_JOB_HOMEBREW)
+        return IndieJobCoverKey(job);
+    const char *folder = strrchr(job.gameName, '\\');
+    folder = folder != NULL ? folder + 1 : job.gameName;
+    return folder[0] != '\0' ? HomebrewCoverKey(folder) : 0;
+}
+
 // Puts a job at the front of the row, if it isn't already in it. Already
 // there means it was noted on an earlier frame, and where it sits then is
 // where it belongs - the row is in the order jobs finished.
@@ -30189,11 +31383,13 @@ static void NoteQueueRecent(Shell &shell, const QueueJobSnapshot &job)
     QueueRecent &r = shell.queueRecents[0];
     r.id = job.id;
     r.titleId = job.titleId;
-    r.coverKey = IndieJobCoverKey(job);
+    r.coverKey = QueueJobCoverKey(job);
     // DLC and updates say so first, so a game's box art over one doesn't
     // read as the game itself having installed (and survives the tile
     // shortening the name).
     const char *who = job.gameName[0] != '\0' ? job.gameName : job.title;
+    if (job.kind == QUEUE_JOB_HOMEBREW)
+        who = job.title; // its gameName is where it went
     if (job.kind == QUEUE_JOB_DLC_PACK && ArcadeGameByRar(job.title) == NULL) // an arcade or indie game is a game
         TrFormat(r.name, sizeof(r.name), STR_QUEUE_RECENT_DLC, who);
     else if (job.kind == QUEUE_JOB_TITLE_UPDATE)
@@ -30318,7 +31514,10 @@ static void SnapshotQueue(Shell &shell, const Library &lib)
         shell.queueRecentRows[i].name = shell.queueRecents[i].name;
         shell.queueRecentRows[i].titleId = shell.queueRecents[i].titleId;
         shell.queueRecentRows[i].coverKey = shell.queueRecents[i].coverKey;
-        shell.queueRecentRows[i].libraryIndex = LibraryIndexForTitle(lib, shell.queueRecents[i].titleId);
+        // No title ID (homebrew, ports) is no game's: 0 would find the first
+        // library game without one.
+        shell.queueRecentRows[i].libraryIndex =
+            shell.queueRecents[i].titleId != 0 ? LibraryIndexForTitle(lib, shell.queueRecents[i].titleId) : -1;
     }
 
     // Focus can't stay where there's nothing: on an empty row it goes back
@@ -30352,7 +31551,7 @@ static void SnapshotQueue(Shell &shell, const Library &lib)
         // An arcade or indie game is a pack too - its RAR - but reads as the
         // game; a DLC pack's file name is tidied as Find more online does.
         static char tidy[MAX_QUEUE_ROWS][MAX_PATH];
-        row.coverKey = IndieJobCoverKey(job);
+        row.coverKey = QueueJobCoverKey(job);
         if (job.kind == QUEUE_JOB_DLC_PACK && ArcadeGameByRar(job.title) != NULL)
         {
             row.title = job.gameName;
@@ -31413,7 +32612,7 @@ static void ListFilesPane(Shell &shell, int pane)
         for (int i = 0; i < L.count; ++i)
         {
             const bool disc = IsDiscPath(L.entries[i].name);
-            L.icons[i] = disc ? UI_ICON_DISC : _strnicmp(L.entries[i].name, "Usb", 3) == 0 ? UI_ICON_USB : UI_ICON_DRIVE;
+            L.icons[i] = DriveListIcon(L.entries[i].name);
             L.sizeText[i][0] = '\0';
             if (disc)
             {
@@ -32440,6 +33639,9 @@ static void RenderGamePageFrame(Shell &shell, const Library &lib, UiHint *hints,
                 hintCount = AddHint(hints, hintCount, UI_BUTTON_A, TrW(STR_VIEW_IN_QUEUE), TrW(STR_NAV_QUEUE));
             else if (state == STORE_INSTALL_AVAILABLE)
                 hintCount = AddHint(hints, hintCount, UI_BUTTON_A, TrW(STR_INSTALL));
+            if (StoreOffersEverything(shell, lib))
+                hintCount = AddHint(hints, hintCount, UI_BUTTON_X, TrW(STR_INSTALL_EVERYTHING),
+                                    TrW(STR_INSTALL_EVERYTHING_SHORT));
         }
         else if (f == STORE_GAME_FOCUS_BUTTONS + STORE_GAME_BUTTON_VERSIONS)
             hintCount = AddHint(hints, hintCount, UI_BUTTON_A, TrW(STR_STORE_VERSIONS));
@@ -32620,6 +33822,7 @@ static void AdoptLibrary(Shell &shell, Library &lib, Library &fresh, const char 
     }
 
     dprintf("[library cache] the drive has changed: %d games, were %d\n", fresh.count, lib.count);
+    const double adoptStart = ImageTimerMs();
     const int discItems = shell.hasDisc ? 1 : 0;
     const int was = shell.librarySelected - discItems;
     const unsigned long selectedTitle = (was >= 0 && was < lib.count) ? lib.games[was].titleId : 0;
@@ -32645,9 +33848,14 @@ static void AdoptLibrary(Shell &shell, Library &lib, Library &fresh, const char 
     if (shell.librarySelected < 0)
         shell.librarySelected = 0;
 
+    const double swapped = ImageTimerMs();
     RequestLibraryCovers(lib);
+    const double coversAsked = ImageTimerMs();
     SaveLibrary(lib, gamesPath);
+    const double saved = ImageTimerMs();
     StartIconSync(lib.games, lib.count);
+    dprintf("[timing] new library: swap %.1f, covers asked %.1f, cache put together %.1f, icon sync %.1f ms\n",
+            swapped - adoptStart, coversAsked - swapped, saved - coversAsked, ImageTimerMs() - saved);
     shell.stale = true;
 }
 
@@ -34702,7 +35910,7 @@ static void BuildSetupView(UiSetupView &v, const SetupState &st, const Library &
             case SETUP_SVC_BLOCKED:
                 c.mark = i == SETUP_SVC_ARCHIVE ? UI_SETUP_MARK_BAD : UI_SETUP_MARK_WARN;
                 c.status = Tr(STR_SETUP_SVC_BLOCKED);
-                c.why = Tr(STR_SETUP_SVC_BLOCKED_WHY);
+                c.why = Tr(LivestrongOn() ? STR_SETUP_SVC_BLOCKED_WHY : STR_SETUP_SVC_BLOCKED_WHY_NO_DASHLAUNCH);
                 if (i == SETUP_SVC_XBOX_LIVE)
                     liveBlocked = true;
                 else
@@ -35634,6 +36842,7 @@ int main()
     SetEjectAfterInstall(EjectAfterInstallSetting());
     if (StartupLogWorker(StartUiSounds(), "interface sounds"))
         SetUiSoundsOn(UiSoundsSetting());
+    StartupLogWorker(StartMusicPlayer(), "background music"); // quiet until ApplyMusic, after the startup screen
         UiSetCaseBanner(CaseBannerSetting());
     StartupStep("disc speed + sounds");
 
@@ -36067,6 +37276,7 @@ int main()
     }
     else
         FadeOutStartupScreen();
+    ApplyMusic(); // only now: never over the startup video's sound
 
     ResyncUiInput();
 
@@ -37188,6 +38398,16 @@ int main()
                 if (OpenPageWish(shell, &wish))
                     ToggleWish(wish, g_storeGame.name);
             }
+            else if ((pressed & XINPUT_GAMEPAD_X) && f == STORE_GAME_FOCUS_BUTTONS && StoreOffersEverything(shell, lib))
+            {
+                // Install with its title update and DLC (#145).
+                bool viewQueue = false;
+                if (EnsureAuthHeader(haveAuth, authHeader, sizeof(authHeader)) &&
+                    InstallStoreEverything(shell, lib, gamesPath, haveAuth, authHeader, sizeof(authHeader), &viewQueue))
+                    acted = true;
+                if (viewQueue)
+                    OpenQueueCards(shell);
+            }
             else if (pressed & XINPUT_GAMEPAD_A)
             {
                 float installFraction = 0.0f;
@@ -37382,7 +38602,8 @@ int main()
                             if (HomebrewRowCount(below) == 0)
                                 continue;
                             const int column = StoreRowsColumnUnder(heroCount, place);
-                            place = shell.homebrewRowScroll[below] + column;
+                            const bool grid = below == HOMEBREW_ROW_FEATURED && HomebrewGrid();
+                            place = (grid ? 0 : shell.homebrewRowScroll[below]) + column;
                             if (place > HomebrewRowCount(below) - 1)
                                 place = HomebrewRowCount(below) - 1;
                             row = below;
@@ -37391,13 +38612,51 @@ int main()
                     }
                 }
             }
+            else if (row == HOMEBREW_ROW_FEATURED && HomebrewGrid() && input.nav != 0)
+            {
+                // The Ports page's grid: across within its row - off the left
+                // edge to the sidebar - and up and down a row, off the top to
+                // the featured tile over it.
+                const int count = HomebrewRowCount(row);
+                const int column = place % across;
+                if (input.nav == XINPUT_GAMEPAD_DPAD_LEFT)
+                {
+                    if (column == 0)
+                        FocusSidebar(shell);
+                    else
+                        place--;
+                }
+                else if (input.nav == XINPUT_GAMEPAD_DPAD_RIGHT)
+                {
+                    if (column + 1 < across && place + 1 < count)
+                        place++;
+                }
+                else if (input.nav == XINPUT_GAMEPAD_DPAD_UP)
+                {
+                    if (place >= across)
+                        place -= across;
+                    else if (HomebrewRowCount(HOMEBREW_ROW_HERO) > 0)
+                    {
+                        place = StoreRowsFeaturedAbove(HomebrewRowCount(HOMEBREW_ROW_HERO), column);
+                        row = HOMEBREW_ROW_HERO;
+                    }
+                }
+                else if (input.nav == XINPUT_GAMEPAD_DPAD_DOWN)
+                {
+                    // To the row below - its last tile, if it's shorter.
+                    if (place / across < (count - 1) / across)
+                        place = place + across < count ? place + across : count - 1;
+                }
+            }
             else if (input.nav == XINPUT_GAMEPAD_DPAD_LEFT && place == 0)
             {
                 FocusSidebar(shell);
             }
             else if ((pressed & XINPUT_GAMEPAD_A) && place >= 0 && place < HomebrewRowCount(row))
             {
-                if (row == HOMEBREW_ROW_FEATURED)
+                if (row == HOMEBREW_ROW_FEATURED && HomebrewGrid())
+                    ShowFeaturedHomebrew(shell, g_portOrder[place]);
+                else if (row == HOMEBREW_ROW_FEATURED)
                     ShowFeaturedHomebrew(shell, STORE_FEATURED_MAX + place);
                 else
                     ShowHomebrewItem(shell, HomebrewItemAt(row, place));
@@ -37803,7 +39062,9 @@ int main()
                 char video[128];
                 StartupVideoSetting(video, sizeof(video));
                 PlayUiSound(UI_SOUND_SELECT);
+                HoldMusic(true); // the video has its own sound
                 UiPreviewStartupAnimation(StartupStyleSetting(), video);
+                HoldMusic(false);
                 ResyncUiInput();
                 acted = true;
             }
@@ -37874,6 +39135,12 @@ int main()
                     const bool always = StartupPlaysAlways();
                     if (always == right) // right moves to Only at power-on, left back to Every time
                         SetStartupPlaysAlways(!always);
+                    shell.stale = true;
+                }
+                else if (onValue &&
+                         settings.actions[settings.focusRow][settings.focusCol] == SETTINGS_ROW_MUSIC_VOLUME)
+                {
+                    StepMusicVolume(right ? 1 : -1);
                     shell.stale = true;
                 }
                 else if (onValue && settings.actions[settings.focusRow][settings.focusCol] == SETTINGS_ROW_TEXT_SIZE)
@@ -38767,6 +40034,9 @@ int main()
     // Likewise a cover download: it's fetched again next time.
     StopCoverArt(3000);
     StopStoreArt(3000);
+
+    // The library as it is now, for the next start.
+    FinishLibraryCacheWrite(5000);
 
     free(lib.games);
 
