@@ -623,7 +623,7 @@ unsigned short UiNavIconGlyph(int icon);
 enum UiIconId
 {
     UI_NAVICON_LIBRARY, UI_NAVICON_APPS, UI_NAVICON_HOMEBREW, UI_NAVICON_EMULATORS, UI_NAVICON_STORE, UI_NAVICON_QUEUE,
-    UI_NAVICON_SETTINGS, UI_NAVICON_DRIVE, UI_NAVICON_USB, UI_NAVICON_FOLDER, UI_NAVICON_CHECK, UI_NAVICON_KEYBOARD, UI_NAVICON_FILE,
+    UI_NAVICON_SETTINGS, UI_NAVICON_DRIVE, UI_NAVICON_USB, UI_NAVICON_MEMORY, UI_NAVICON_FOLDER, UI_NAVICON_CHECK, UI_NAVICON_KEYBOARD, UI_NAVICON_FILE,
     UI_NAVICON_DISC, UI_NAVICON_COPY, UI_NAVICON_MOVE, UI_NAVICON_TRASH, UI_NAVICON_STAR, UI_NAVICON_HOME,
     UI_NAVICON_FRIENDS, UI_NAVICON_MESSAGES, UI_NAVICON_PARTY, UI_NAVICON_TROPHY, UI_NAVICON_GAMERCARD,
     UI_NAVICON_PLAYERS, UI_NAVICON_TICKET, UI_NAVICON_SHUFFLE,
@@ -1030,6 +1030,11 @@ struct ThemePageView
     const char *badge;        // the pill on the preview in place of "In use" ("Installed", "Update"), or NULL
     const char *tagsLine;     // under the description - the Store's tags - or NULL
     const char *emptyText;    // what an empty list says; NULL for the Themes page's help
+
+    // A button over the list, in the tabs' place - Browse community themes -
+    // or NULL; storeFocused when the focus is on it, not a row.
+    const char *storeButton;
+    bool storeFocused;
 };
 // The focused theme's preview picture: its path, decoded and kept (the last
 // few are), or "" for none - a plain card with the name then.
@@ -1042,6 +1047,58 @@ void UiRefreshFaceForLanguage();
 // Lets the previews go, after a theme's folder is deleted.
 void UiForgetThemePreviews();
 void RenderThemePageFrame(ThemePageView &view, const UiHint *hints, int hintCount);
+
+// The Theme Store (Store > Themes): community themes - the maintainer's
+// Featured across the top, then rows of them, or one grid for a search or a
+// filter. Each tile is a theme's preview, its name and who made it under it.
+struct ThemeStoreTile
+{
+    const char *name;
+    const char *author;  // "by Razgriz G99", under the name
+    const char *preview; // its picture's path, or "" while it comes down
+    const char *badge;   // "Installed", "Update" - or NULL
+};
+#define THEME_STORE_ROWS_MAX 24
+struct ThemeStoreRowView
+{
+    const char *name;    // over it; NULL for a grid's rows past the first
+    const ThemeStoreTile *tiles;
+    int count;
+    int scroll;          // the first tile shown
+};
+struct ThemeStoreView
+{
+    const char *title;    // "Community themes"
+    const char *subtitle; // who makes them, or the search and filters
+    const char *featuredLabel;
+    const ThemeStoreTile *featured;
+    int featuredCount;    // up to STORE_FEATURED_MAX; none in a grid
+    ThemeStoreRowView rows[THEME_STORE_ROWS_MAX];
+    int rowCount;
+    bool grid;            // rows as one grid, only the first named
+    int focusRow;         // -1: the featured tiles
+    int focusPlace;
+    float scroll;         // down the page, eased: kept by the caller
+    bool focused;
+    const char *message;  // loading, no connection, nothing found - or NULL
+};
+int ThemeStoreAcross(); // a row's tiles on screen, and a grid's across
+void RenderThemeStoreFrame(ThemeStoreView &view, const UiHint *hints, int hintCount);
+
+// A store theme's page. Its picture is UiSetThemePreview's.
+struct ThemeDetailView
+{
+    const char *title;       // the page's: "Community themes"
+    const char *name;
+    const char *byLine;      // "by Razgriz G99"
+    const char *facts;       // version, size, downloads, category
+    const char *description;
+    const char *includes;    // "Comes with its own sounds and font"
+    const char *tagsLine;
+    const char *badge;       // on the picture, or NULL
+    const char *note;        // under the picture: a community theme, by whom
+};
+void RenderThemeDetailFrame(const ThemeDetailView &view, const UiHint *hints, int hintCount);
 int WallpaperGridColumns();
 int WallpaperGridRows();
 // Turns finished previews and Home's wallpaper into textures; Render calls do
@@ -1798,7 +1855,7 @@ void RenderSettingsFrame(SettingsPageView &view, const UiHint *hints, int hintCo
 // view when one of them has focus; scroll is the caller's to keep between
 // frames, and the Render call eases it.
 #define STORE_FEATURED_MAX   5
-#define STORE_BUTTON_COUNT   5 // Homebrew, Ports, Arcade, Indie, Original Xbox (Wishlist is X)
+#define STORE_BUTTON_COUNT   6 // Homebrew, Ports, Themes, Arcade, Indie, Original Xbox (Wishlist is X)
 #define STORE_LETTER_COUNT   28 // All (STORE_LETTER_ALL), '#', then A to Z
 
 #define STORE_FOCUS_FEATURED 0
@@ -1953,6 +2010,10 @@ struct StoreRowsView
     int featuredCount;
     int featuredFocus;
     const bool *featuredInstalled;
+
+    // The rows as one grid - the Ports page's A to Z: a tile's gap between
+    // them rather than a label's room, and only a row with a name labelled.
+    bool grid;
 };
 
 // A rows page's featured tiles sit among themselves as the front page's do,
@@ -2548,6 +2609,7 @@ enum UiListIcon
     UI_ICON_NONE = -1,
     UI_ICON_DRIVE,    // the hard drive
     UI_ICON_USB,      // a USB drive
+    UI_ICON_MEMORY,   // a memory unit
     UI_ICON_FOLDER,
     UI_ICON_CHECK,    // "this one" - Use this folder
     UI_ICON_KEYBOARD, // typing instead - Type a path
@@ -2646,7 +2708,8 @@ int ShowAlertListExUI(const char *heading, const char *message, const char **lab
 // the footer: it returns the row too, with *yPressed set. Issue #27: a DLC
 // pack installed whole, without opening it first.
 int ShowAlertListYActionUI(const char *heading, const char *message, const char **labels, const char **notes,
-                           int count, int focus, bool notesBelow, const WCHAR *yLabel, bool *yPressed);
+                           int count, int focus, bool notesBelow, const WCHAR *yLabel, bool *yPressed,
+                           const int *icons = NULL);
 
 // Change cover's picker: the covers to choose from in a list on the right,
 // the focused one's picture large on the left, so it's seen before it's

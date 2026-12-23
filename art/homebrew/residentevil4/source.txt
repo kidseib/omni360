@@ -1,0 +1,3 @@
+Cover: libretro-thumbnails, Nintendo GameCube, USA box: https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_GameCube/master/Named_Boxarts/Resident%20Evil%204%20(USA).png
+Wallpaper: LaunchBox Games Database, Resident Evil 4 (GameCube) (Fanart - Background): https://images.launchbox-app.com/cbad7089-75d4-4c03-a710-d9c9c6b40cfe.jpg
+Made with: python tools/homebrew_art.py make "<folder>" --box <cover> --wallpaper <wallpaper>

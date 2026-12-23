@@ -32,6 +32,11 @@
     <RootNamespace>AtgFramework</RootNamespace>
     <Keyword>XboxProj</Keyword>
   </PropertyGroup>
+  <!-- Resolve the standard VS2010 C++ targets when MSBuild runs without the
+       VS environment (VCTargetsPath unset). -->
+  <PropertyGroup Label="VCTargetsPathFallback">
+    <VCTargetsPath Condition="'$(VCTargetsPath)'==''">$(MSBuildExtensionsPath32)\Microsoft.Cpp\v4.0</VCTargetsPath>
+  </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release_LTCG|Xbox 360'" Label="Configuration">
     <ConfigurationType>StaticLibrary</ConfigurationType>

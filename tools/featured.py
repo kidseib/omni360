@@ -22,10 +22,12 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 FEATURED = os.path.join(ROOT, 'featured.json')
 MAX_GAMES = 5
 LABEL_BYTES = 63  # FeaturedSet::label, less its terminator
-HOMEBREW_MAX = 24     # FEATURED_HOMEBREW_MAX: the homebrew and the ports together
+HOMEBREW_MAX = 64     # FEATURED_HOMEBREW_MAX: the homebrew and the ports together
+HOMEBREW_MAX_OLD = 24 # what apps before 0.42 read
 HOMEBREW_FIELDS = {'name': 63, 'author': 63, 'description': 599, 'repo': 95, 'asset': 47, 'folder': 41}
 HOMEBREW_KINDS = ('app', 'homebrew', 'emulator')
-PORT_FIELDS = {'unpack': 47}
+PORT_FIELDS = {'unpack': 47, 'url': 255, 'version': 47, 'date': 11}
+PORT_GAME_FILES_MAX = 4  # Featured.h
 GAME_FIELDS = {'name': 95, 'url': 299, 'take': 23, 'save_as': 47}
 GAME_URL = 'https://archive.org/download/'
 
@@ -127,27 +129,50 @@ def check_port(item, where, errors):
             errors.append('%s: %s is longer than %d bytes' % (where, field, most))
     if item.get('unpack') and not plain(item['unpack']):
         errors.append('%s: unpack should be a plain folder name' % where)
+    url = item.get('url', '')
+    if url:
+        # Kept on Internet Archive rather than GitHub: its own .zip or .7z.
+        if not url.startswith(GAME_URL) or not url.lower().endswith(('.zip', '.7z')):
+            errors.append('%s: its url is a .zip or .7z under %s' % (where, GAME_URL))
+        if item.get('repo') or item.get('asset'):
+            errors.append('%s: a port with a url has no repo or asset' % where)
+        if item.get('date') and not re.match(r'^\d{4}-\d{2}-\d{2}$', item['date']):
+            errors.append('%s: its date is YYYY-MM-DD' % where)
     game = item.get('game')
-    if not isinstance(game, dict):
-        errors.append('%s: needs a "game"' % where)
+    if game is None:
+        return  # a port that brings its own game
+    # One object, or a list of them for a game of several files (Omni360
+    # 0.43 and newer; older apps leave a port with a list out).
+    files = game if isinstance(game, list) else [game]
+    if not files or len(files) > PORT_GAME_FILES_MAX or not all(isinstance(f, dict) for f in files):
+        errors.append('%s: its "game" is an object, or a list of 1 to %d' % (where, PORT_GAME_FILES_MAX))
         return
+    for n, game in enumerate(files):
+        check_port_game(game, where if len(files) == 1 else '%s, game file %d' % (where, n + 1), n == 0, errors)
+
+
+def check_port_game(game, where, first_file, errors):
+    """One file of a port's game, as Featured.cpp's ReadPortGameFile takes it."""
     for field, most in GAME_FIELDS.items():
         value = game.get(field, '')
-        if field in ('name', 'url', 'take') and not value:
+        if field in ('url', 'take') and not value or field == 'name' and first_file and not value:
             errors.append('%s: its game needs a %s' % (where, field))
         if len(value.encode('utf-8')) > most:
             errors.append('%s: its game\'s %s is longer than %d bytes' % (where, field, most))
     url = game.get('url', '')
     first = game.get('take', '').split(';')[0].lower()
-    bare = not url.lower().endswith('.zip')
+    bare = not url.lower().endswith('.zip') or first == '.zip'  # a MAME set, kept as a zip
     if not url.startswith(GAME_URL) or (bare and not (first and url.lower().endswith(first))):
         errors.append('%s: its game is a .zip, or a file of its first type, under %s' % (where, GAME_URL))
     if bare and not game.get('save_as'):
         errors.append('%s: its game is a file of its own, so it needs a save_as' % where)
     if not game.get('take', '').startswith('.'):
         errors.append('%s: its game\'s take is file types, ".z64" or ".bin;.cue"' % where)
-    if game.get('save_as') and not plain(game['save_as']):
-        errors.append('%s: its game\'s save_as should be a plain file name' % where)
+    save_as = game.get('save_as', '')
+    parts = save_as.split('\\')
+    if save_as and not (plain(save_as) or (bare and len(parts) == 2 and all(plain(p) for p in parts))):
+        errors.append('%s: its game\'s save_as should be a plain file name, or for a file of its own, '
+                      'one folder and a name ("roms\\\\vf.zip")' % where)
     crc = game.get('crc', '')
     if crc and not re.match(r'^[0-9A-Fa-f]{8}$', str(crc)):
         errors.append('%s: its game\'s crc is 8 hex digits' % where)
@@ -158,14 +183,17 @@ def check_homebrew(items, releases, errors, warnings):
     and with releases, that GitHub's latest release has a file it would install."""
     if len(items) > HOMEBREW_MAX:
         errors.append('homebrew and ports: only the first %d are shown' % HOMEBREW_MAX)
+    elif len(items) > HOMEBREW_MAX_OLD:
+        warnings.append('homebrew and ports: apps before 0.42 show only the first %d' % HOMEBREW_MAX_OLD)
     for n, item in enumerate(items, 1):
         port = item.get('_port', False)
         where = '%s %d (%s)' % ('port' if port else 'homebrew', n, item.get('name', 'no name'))
         if port:
             check_port(item, where, errors)
+        hosted = port and bool(item.get('url'))
         for field, most in HOMEBREW_FIELDS.items():
             value = item.get(field, '')
-            if field != 'author' and not value:
+            if field != 'author' and not value and not (hosted and field in ('repo', 'asset')):
                 errors.append('%s: needs a %s' % (where, field))
             if len(value.encode('utf-8')) > most:
                 errors.append('%s: %s is longer than %d bytes' % (where, field, most))
@@ -176,6 +204,17 @@ def check_homebrew(items, releases, errors, warnings):
             errors.append('%s: folder should be a plain folder name' % where)
         if not port and item.get('kind', 'app') not in HOMEBREW_KINDS:
             errors.append('%s: kind is one of %s' % (where, ', '.join(HOMEBREW_KINDS)))
+        if releases and hosted:
+            try:
+                request = urllib.request.Request(item['url'], method='HEAD')
+                with urllib.request.urlopen(request, timeout=30) as r:
+                    size = int(r.headers.get('Content-Length', 0))
+            except Exception as e:
+                errors.append('%s: Internet Archive: %s' % (where, e))
+                continue
+            print('%s: %s, %s (%.1f MB)' % (where, item.get('version', ''), item['url'].rsplit('/', 1)[-1], size / 1e6))
+            if item.get('size') and size != item['size']:
+                errors.append('%s: the file is %d bytes, not the %d its size says' % (where, size, item['size']))
         if releases and REPO.match(item.get('repo', '')):
             url = 'https://api.github.com/repos/%s/releases/latest' % item['repo']
             try:
