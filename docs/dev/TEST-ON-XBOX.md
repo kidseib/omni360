@@ -1,6 +1,6 @@
 # Manual Xbox test — Josh
 
-Use this only after the Windows agent provides a freshly built XEX and reports the exact commit and SHA256. This is a preview; keep your working dashboard and softmod files untouched.
+Pass 7 candidate: `Omni360.xex` built from commit `14b2b5394f0ace5296ee32e42252acc21610ec1f` on 2026-12-22, 18,337,792 bytes, SHA256 `0D4A89838459F1FF74A95B7029D26A199A5B5AE704B0F34D33A1B126AD5F66F3` (preview release `v0.41.0-plugin-preview.1`). It is **NOT TESTED** on Xbox hardware. That build predates the upstream 0.42.0-beta merge and the later plugin changes on `master`; rebuild from `master` with `tools\build_plugin_preview.ps1` on the XDK PC and test that candidate too. Keep your working dashboard and softmod files untouched.
 
 ## 0. PC check first (no Xbox needed)
 Double-click `TEST-OMNI-NETISO.cmd` (or `python OmniNetISO.py --self-test`). Expect a `PASS:` line about the loopback server, synthetic mount/read and stop. It uses no Xbox and changes nothing. If it fails, fix the PC before touching the console.

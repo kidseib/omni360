@@ -133,7 +133,7 @@ No push was attempted here (ErrorSeib is pull-only on kidseib/omni360).
 | Real VS2010 + XDK build / XEX2 magic / SHA256 | SKIPPED/FAIL: VS2010 + XDK not installed; no XEX exists |
 | Hardware run | SKIPPED: no console; no hardware claims |
 
-Test logs are in `C:\work\omni360-build\testlogs\` (`pass3-*.log`).
+Test logs are in the build logs folder on the build laptop (`pass3-*.log`).
 
 ## Remaining blockers
 

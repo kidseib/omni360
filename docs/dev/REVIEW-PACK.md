@@ -173,7 +173,7 @@ python OmniNetISO.py --self-test --netiso-source <pinned app folder>            
 
 # Handoff proof, pass 4
 # Fresh clone of experimental/plugin-sdk at 54368d2, then six pass 1-3 patches:
-git clone --single-branch --branch experimental/plugin-sdk file:///C:/work/omni360 patch-clone
+git clone --single-branch --branch experimental/plugin-sdk file:///path/to/omni360 patch-clone
 git am patches/0001-*.patch ... patches/0006-*.patch
   base HEAD 54368d2, base tree ec626f6fa949ef431257e75d77dc927f701509b4
   patched tree efcb9cf409cf0afe7f69e1b9cde02deccf01c4e6 = 25e65ca tree  (PATCH_TREE_MATCH=YES)

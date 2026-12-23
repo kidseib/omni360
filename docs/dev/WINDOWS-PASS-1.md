@@ -42,7 +42,7 @@ to report. The blocker is the missing toolchain above.
 ## 2. Build script run
 
 Ran `tools/build_plugin_preview.ps1` in Windows PowerShell 5.1 with `-OutputDirectory
-C:\work\omni360-build\candidate-blocked` on a clean checkout of `c50e4dc833fb653d71c448ba38e82a0cb7f6ca51`.
+"<new output folder>"` on a clean checkout of `c50e4dc833fb653d71c448ba38e82a0cb7f6ca51`.
 
 - First run exposed a script bug: `$PSScriptRoot` is empty in a `param()` default under
   PowerShell 5.1, so `Split-Path -Parent $PSScriptRoot` failed before MSBuild was called.
@@ -50,7 +50,7 @@ C:\work\omni360-build\candidate-blocked` on a clean checkout of `c50e4dc833fb653
 - Second run reached MSBuild and failed with exit 1:
   `GuidePlugin\Omni360Guide.vcxproj(14,3): error MSB4019: The imported project
   "C:\Microsoft.Cpp.Default.props" was not found.` No candidate was staged.
-  Full log: `C:\work\omni360-build\candidate-blocked\build.log`.
+  Full log: `build.log` in that output folder.
 
 Project fixes needed after the toolchain is installed: none known. The script correctly
 refuses to stage a stale or non-XEX2 file and turns off post-build deployment.
@@ -149,7 +149,7 @@ reports the authenticated account `ErrorSeib` has `pull=true`, `push=false`,
 `admin=false`; `ErrorSeib/omni360` does not exist. No PR could be opened.
 
 To finish: grant `ErrorSeib` write access to `kidseib/omni360` (or authenticate as
-`kidseib`), then run from `C:\work\omni360`:
+`kidseib`), then run from your clone of `kidseib/omni360`:
 
 ```sh
 git push -u origin windows/plugin-preview

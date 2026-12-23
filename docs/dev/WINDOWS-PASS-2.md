@@ -148,7 +148,7 @@ XEX2 magic check, Title ID `0xFFFF0360`, and that size/SHA256 are recorded in
 | Real VS2010 + XDK build / XEX2 magic / SHA256 | SKIPPED/FAIL: VS2010 + XDK not installed; no XEX exists |
 | Hardware run | SKIPPED: no console connected; no hardware claims |
 
-Test logs and the GUI smoke screenshot are in `C:\work\omni360-build\testlogs\`.
+Test logs and the GUI smoke screenshot are in the build logs folder on the build laptop.
 
 ## Remaining blockers
 

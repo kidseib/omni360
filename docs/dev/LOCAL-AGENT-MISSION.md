@@ -1,5 +1,7 @@
 # Omni360 plugin preview — Windows agent mission
 
+> Status (2026-12-23): passes 1-7 are done. Pass 7 built `Omni360.xex` from `14b2b53` (NOT TESTED on Xbox hardware). Josh approved pushing to `master` through a pull request and publishing a pass 7 preview release. The work was merged with upstream 0.42.0-beta and is on `master`; see `WINDOWS-PASS-7.md` and `UPSTREAM-SYNC.md`. The original mission text below is kept as history.
+
 ## Target and scope
 Owner: Josh / kidseib. Work in the fork only: https://github.com/kidseib/omni360, branch experimental/plugin-sdk. Preserve upstream AGPL-3.0 notices and separate upstream GPL-3.0 NetISO Manager attribution. Do not push to master, overwrite upstream, alter other projects, or publish a release without Josh's approval. Create a separate working branch, e.g. windows/plugin-preview, then push and open a PR into experimental/plugin-sdk.
 

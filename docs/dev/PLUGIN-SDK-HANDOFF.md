@@ -1,6 +1,6 @@
 # Experimental plugin SDK and network library handoff
 
-Status: source-level launch contract v1 and NetISO tile adapter; no console build or hardware verification yet.
+Status: source-level launch contract v2, compiled-in plugin host, Settings > Plugins, example plugin, NetISO tile adapter and PC bridge. Pass 7 built `Omni360.xex` from commit `14b2b53` (NOT TESTED on Xbox hardware). Upstream 0.42.0-beta was merged into fork `master` after the pass 7 build. See `WINDOWS-PASS-7.md` and `UPSTREAM-SYNC.md`.
 
 ## Verified upstream architecture
 
@@ -37,3 +37,9 @@ Next phases 3 items that need no XDK are now in source and host tests: explicit 
 
 ## Pass 4 increment (review pack and hardening)
 `REVIEW-PACK.md` gives a reviewer the branch changes, risks, test evidence, hardware questions, licensing and next actions. Pass 4 fixes the offline probe blocking the UI/launch path (now a worker thread with cached answer), same-title local/network collisions with missing media/disc IDs, settings rewrites splitting long or malformed lines, and network roots in Storage. Six-patch and bundle restore checks reproduce `25e65ca`'s tree in fresh clones. Source changes still need the authorized VS2010 + XDK build before any console test. See `WINDOWS-PASS-4.md`.
+
+## Pass 5-7 increment (toolchain and pass 7 XEX)
+Pass 5 and 6 searched for VS2010 and the Xbox 360 XDK; none was installed and no XEX was built. Pass 7 installed VS2010 Ultimate with Visual C++ 2010 and XDK 2.0.21256.3 on the build PC on Josh's confirmation that the XDK is his licensed copy, fixed the build script and vcxproj steps, and built `Omni360.xex` from `14b2b53` (18,337,792 bytes, SHA256 `0D4A89838459F1FF74A95B7029D26A199A5B5AE704B0F34D33A1B126AD5F66F3`, Title ID `0xFFFF0360`). Host tests, PC bridge tests and the loopback self-test pass. **Xbox hardware is NOT TESTED.** See `WINDOWS-PASS-7.md`.
+
+## Upstream sync (after pass 7)
+Upstream JustGillin/omni360 `master` (`3afd9d9`, 0.42.0-beta) was merged into the plugin work, and fork `master` now carries upstream plus the plugin preview. `CURRENT_VERSION` is `0.42.0-plugin-preview.1`. The pass 7 XEX predates that merge, so a fresh build is needed to include upstream 0.42.0-beta. Overlap resolutions and things to check are in `UPSTREAM-SYNC.md`.

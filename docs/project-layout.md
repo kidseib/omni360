@@ -82,7 +82,7 @@ The logo comes from `Media/Omni360-logo.svg`. `tools/make_wordmark.py` reads it 
 
 `settings.h` holds the version string and `MAX_TEXT_LENGTH`.
 
-The fork's experimental `plugins/sdk/LaunchProvider.h` and `plugins/netiso/NetIsoLaunchProvider.h` are header-only C++98 source extensions registered in `plugins/PluginRegistry.h`, which is included by `src/Launch.cpp`. `plugins/tests/launch_provider_test.cpp` is a standalone host-side test for the contract; the console build still requires the XDK. `plugins/netiso/pc/` holds the optional Python/Tkinter PC bridge, including its own desktop tests and setup guide.
+The fork's experimental `plugins/sdk/LaunchProvider.h`, `plugins/sdk/PluginHost.h`, `plugins/netiso/NetIsoLaunchProvider.h` and the example and diagnostic plugins are header-only C++98 source extensions registered in `plugins/PluginRegistry.h`, which is included by `src/Launch.cpp` and `src/main.cpp`. `plugins/tests/` holds standalone host-side tests for the contracts (`launch_provider_test.cpp`, `plugin_host_test.cpp`); the console build requires the XDK. `plugins/netiso/pc/` holds the optional Python/Tkinter PC bridge, including its own desktop tests and setup guide.
 
 ## Embedded Libraries And Vendor Code
 
@@ -116,4 +116,4 @@ DLC and title updates end up in `Content\0000000000000000\{TitleID}\{ContentType
 
 
 ## Experimental fork files
-`plugins/sdk/PluginHost.h`, `plugins/sdk/LaunchProvider.h` (C++98 source SDK); `plugins/PluginRegistry.h` (registry); `plugins/diagnostics/` (example); `plugins/netiso/` (adapter and PC bridge); `plugins/tests/` (desktop tests); `tools/build_plugin_preview.ps1` (no-deploy Windows build helper); `docs/dev/LOCAL-AGENT-MISSION.md`, `docs/dev/TEST-ON-XBOX.md` (handoff and hardware checklist).
+`plugins/sdk/PluginHost.h`, `plugins/sdk/LaunchProvider.h` (C++98 source SDK v2); `plugins/PluginRegistry.h` (registry); `plugins/diagnostics/` (SDK diagnostic); `plugins/example/` (minimal sample plugin); `plugins/netiso/` (launcher adapter and PC bridge); `plugins/tests/` (desktop tests); `tools/build_plugin_preview.ps1` (no-deploy Windows build helper); `docs/dev/WINDOWS-PASS-1.md` to `WINDOWS-PASS-7.md` (pass notes); `docs/dev/UPSTREAM-SYNC.md` (upstream merge notes); `docs/dev/TEST-ON-XBOX.md` (hardware checklist).

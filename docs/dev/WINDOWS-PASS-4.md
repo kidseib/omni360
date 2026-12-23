@@ -91,7 +91,7 @@ In fresh clones of `experimental/plugin-sdk` at `54368d2`
 | Real VS2010 + XDK build / XEX2 magic / Title ID / SHA256 | SKIPPED/FAIL: no VS2010/XDK, no XEX |
 | Hardware run | SKIPPED: no console; no hardware claims |
 
-Logs: `C:\work\omni360-build\testlogs\pass4-*.log`.
+Logs: `pass4-*.log` in the build logs folder on the build laptop.
 
 ## 5. Remaining blockers
 
