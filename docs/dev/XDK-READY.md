@@ -69,11 +69,18 @@ with Visual Studio 2010 Ultimate (VC++ 2010) and Xbox 360 XDK 2.0.21256.3:
 - `Omni360.xex` — 18,337,792 bytes, SHA256
   `0D4A89838459F1FF74A95B7029D26A199A5B5AE704B0F34D33A1B126AD5F66F3`
 - First 4 bytes `XEX2`; Title ID `0xFFFF0360`.
-- Xbox hardware: **NOT TESTED**.
+- Xbox hardware: first console test on 2026-12-24 on `v0.41.0-plugin-preview.1`
+  — **PASS**: the dashboard started, and Settings > Plugins shows the "Network
+  games (NetISO)" toggle, which can be switched on and off. NetISO tile scan
+  and launch, disabled-plugin block, offline check, SDK diagnostics, Example
+  plugin and the rest of `TEST-ON-XBOX.md` are **NOT TESTED**.
 - Published as preview release `v0.41.0-plugin-preview.1` (not signed for in-app
   updates): <https://github.com/kidseib/omni360/releases/tag/v0.41.0-plugin-preview.1>
-- Master then merged upstream 0.42.0-beta (see `UPSTREAM-SYNC.md`). Rebuild from
-  master to include both; pass 7 predates that merge.
+- Master merged upstream 0.42.0-beta and then 0.43.0-beta (see
+  `UPSTREAM-SYNC.md`). `CURRENT_VERSION` is now `0.43.0-plugin-preview.2`.
+  No XEX has been built from merged `master` yet (no VS2010/XDK on the sync
+  PC); the pass 7 XEX predates both merges. Build the next candidate from
+  `master` and publish it as a new release, without replacing the old one.
 
 ## After the build
 

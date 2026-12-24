@@ -1,6 +1,25 @@
 # Manual Xbox test — Josh
 
-Pass 7 candidate: `Omni360.xex` built from commit `14b2b5394f0ace5296ee32e42252acc21610ec1f` on 2026-12-22, 18,337,792 bytes, SHA256 `0D4A89838459F1FF74A95B7029D26A199A5B5AE704B0F34D33A1B126AD5F66F3` (preview release `v0.41.0-plugin-preview.1`). It is **NOT TESTED** on Xbox hardware. That build predates the upstream 0.42.0-beta merge and the later plugin changes on `master`; rebuild from `master` with `tools\build_plugin_preview.ps1` on the XDK PC and test that candidate too. Keep your working dashboard and softmod files untouched.
+## Test record — 2026-12-24
+
+Console test of preview release `v0.41.0-plugin-preview.1`: `Omni360.xex`, 18,337,792 bytes, SHA256 `0d4a89838459f1ff74a95b7029d26a199a5b5ae704b0f34d33a1b126ad5f66f3`, built from commit `14b2b5394f0ace5296ee32e42252acc21610ec1f` on 2026-12-22.
+
+Confirmed on his real Xbox 360:
+- **PASS** — the dashboard started (`v0.41.0-plugin-preview.1`).
+- **PASS** — Settings > Plugins shows the "Network games (NetISO)" toggle.
+- **PASS** — the toggle can be switched on and off.
+
+Not confirmed yet:
+- **NOT TESTED** — NetISO tile scan or launch from `Hdd1:\NetISO` (no game was launched through a NetISO tile).
+- **NOT TESTED** — disabled-plugin block.
+- **NOT TESTED** — offline check (`(NetISO offline)` label and blocked launch).
+- **NOT TESTED** — SDK diagnostics (no result reported).
+- **NOT TESTED** — Example plugin.
+- **NOT TESTED** — toggle persistence after exit and relaunch.
+- **NOT TESTED** — local game launch and return to dashboard.
+- **NOT TESTED** — local-copy preference over a network tile, Storage totals and removal exclusion, server-off behavior, PC bridge against the console, and everything else in the checklist below.
+
+This test covers the pass 7 build only. It predates the upstream 0.42.0-beta and 0.43.0-beta merges. Fork `master` now has upstream 0.43.0-beta plus the plugin work (`CURRENT_VERSION` `0.43.0-plugin-preview.2`), but no XEX has been built from it yet (no Visual Studio 2010 or Xbox 360 XDK on the sync PC). Build a fresh candidate with `tools\build_plugin_preview.ps1` on a PC with VS2010 and the authorized XDK, then test that candidate too. Keep your working dashboard and softmod files untouched.
 
 ## 0. PC check first (no Xbox needed)
 Double-click `TEST-OMNI-NETISO.cmd` (or `python OmniNetISO.py --self-test`). Expect a `PASS:` line about the loopback server, synthetic mount/read and stop. It uses no Xbox and changes nothing. If it fails, fix the PC before touching the console.
@@ -8,7 +27,7 @@ Double-click `TEST-OMNI-NETISO.cmd` (or `python OmniNetISO.py --self-test`). Exp
 ## A. Dashboard / plugin SDK first (no NetISO driver needed)
 1. Keep Aurora and your existing Omni install. Back up settings.txt and launch.ini privately. Don't change DashLaunch startup, plugin slots, or BadAvatar files.
 2. Copy the candidate into a new folder such as Hdd1:\Apps\Omni360PluginPreview\Omni360.xex. Launch it manually from your known-good file manager, while your homebrew environment is already active. If it won't launch, stop and report the error; don't make it your default.
-3. Open Settings > Plugins. Expect Network games (NetISO), SDK diagnostics and Example plugin (SDK sample), all off on fresh settings. Enable SDK diagnostics. Select Run test. Expect PASS and no reboot. Disable it; Run test should no longer be available. Enable Example plugin and run its test: expect PASS; a game whose folder is `Hdd1:\ExamplePlugin\Demo` would be blocked (it is a sample only). Disable the sample again. Enable SDK diagnostics again, exit/relaunch preview, and confirm it stayed enabled.
+3. Open Settings > Plugins. Expect Network games (NetISO), SDK diagnostics and Example plugin (SDK sample), all off on fresh settings. The Network games (NetISO) row and its toggle are confirmed on `v0.41.0-plugin-preview.1`; the rest of this step is still to check. Enable SDK diagnostics. Select Run test. Expect PASS and no reboot. Disable it; Run test should no longer be available. Enable Example plugin and run its test: expect PASS; a game whose folder is `Hdd1:\ExamplePlugin\Demo` would be blocked (it is a sample only). Disable the sample again. Enable SDK diagnostics again, exit/relaunch preview, and confirm it stayed enabled.
 4. Launch a known-good local game. Exit normally back to the original dashboard. Reopen preview. Record menu navigation, any freezes, incorrect state and launch behavior.
 5. Leave Network games disabled while validating above. If the candidate hangs, return to your normal dashboard using your established recovery method. On a softmod, a reboot may require rerunning your usual exploit. No firmware updates.
 

@@ -115,8 +115,9 @@ the package).
 
 ## 7. Not done / still open
 
-- **Xbox hardware is NOT TESTED.** No console was connected; no FTP deploy, no
-  launch, no dashboard or `launch.ini` change. Josh must run `TEST-ON-XBOX.md`.
+- **Xbox hardware is NOT TESTED at pass 7.** No console was connected; no FTP
+  deploy, no launch, no dashboard or `launch.ini` change. The first console
+  test is in section 9.
 - The VS2010 Ultimate install is not activated (evaluation; no key was
   supplied).
 - No boot-dashboard overwrite and no Auto-Update claim was made.
@@ -135,4 +136,44 @@ the package).
   built after the merge. Build one from `master` with
   `tools\build_plugin_preview.ps1` on the XDK PC and record its SHA256 the same
   way.
-- Pass 7 XEX is **NOT TESTED on Xbox hardware**.
+- Pass 7 XEX was not tested on Xbox hardware at that time; see section 9.
+
+## 9. Console test — 2026-12-24
+
+Josh tested preview release `v0.41.0-plugin-preview.1` on his real Xbox 360:
+`Omni360.xex`, 18,337,792 bytes, SHA256
+`0d4a89838459f1ff74a95b7029d26a199a5b5ae704b0f34d33a1b126ad5f66f3`, built from
+`14b2b53`.
+
+Confirmed:
+- **PASS** — the dashboard started (`v0.41.0-plugin-preview.1`).
+- **PASS** — Settings > Plugins shows the "Network games (NetISO)" toggle.
+- **PASS** — the toggle can be switched on and off.
+
+Not confirmed or not tested:
+- No game was launched through a NetISO tile.
+- No SDK diagnostics result was reported.
+- NetISO tile scan and launch, disabled-plugin block, offline check, SDK
+  diagnostics, Example plugin, toggle persistence after relaunch, local game
+  launch, Storage exclusion, local-copy preference, server-off behavior, PC
+  bridge against the console, and the rest of `TEST-ON-XBOX.md` are
+  **NOT TESTED**.
+
+No Xbox files, `Hdd1:` apps, `launch.ini`, DashLaunch or BadAvatar files were
+changed; Josh installs the XEX by hand.
+
+## 10. After pass 7 — upstream 0.43.0-beta sync (2026-12-24)
+
+- Upstream `JustGillin/omni360` `master` (`b7fd1a9`, version 0.43.0-beta, 6
+  commits after `3afd9d9`) was merged into fork `master`. See
+  `UPSTREAM-SYNC.md`.
+- `CURRENT_VERSION` is `0.43.0-plugin-preview.2`.
+- The only conflict was `src/settings.h` (version line); all plugin work and
+  docs are kept.
+- No new XEX was built: ErrorPC has no Visual Studio 2010 and no Xbox 360 XDK,
+  and `tools\build_plugin_preview.ps1` stops with
+  `ERROR: Missing Microsoft Visual Studio 2010 with Visual C++`. The 0.43
+  fixes (Home camera reset after suspend, Files merge folders) and the plugin
+  work are in `master` but have no XEX and no release yet.
+- The hardware test above is for the pass 7 XEX only. The 0.43 build is
+  **NOT TESTED** on Xbox.
