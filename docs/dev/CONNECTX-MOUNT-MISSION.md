@@ -38,3 +38,34 @@ If no safe supported interface exists, investigate a separately scoped open-sour
 ## Priority and next investigation (Josh)
 
 ConnectX is the priority. NetISO remains separate and unchanged; do not substitute an ISO server or an SMB-to-ISO bridge for direct extracted-folder SMB launch. Focus next on obtaining a legally accessible compatible patched module already owned by the user (read-only copy from their existing Aurora plugin directory, if present), or its authorized original and compatible patch, without executing or modifying anything on the console. Inspect the module/configuration interface on the build PC to establish its expected configuration source, exact version, lifetime and whether a supported HDD or in-memory configuration method exists. Do not publish the binaries or patch, read/share actual SMB passwords, write flash, hook unknown kernel addresses, or assume the stock XDK module alone can mount the share. Report evidence, not conjecture. A verified existing module and documented no-flash setup is the fastest path; if unavailable, scope a separate open-source SMB redirector capable of surviving title transitions. An SMB reader alone is not sufficient.
+
+## Verification result (pass 12, 2026-12-24)
+
+No native mount integration was added and no new XEX was built. The
+interface could not be verified on the build PC.
+
+Found: the authorized Xbox 360 XDK (2.0.21256.3) includes an official
+PowerPC copy of the Microsoft Xenon Network Redirector module
+(`connectx.xex`, internal exports named `CxGetVersion`, `NbtNetbios` and
+22 `Smb*` calls including `SmbStartup` at ordinal 0x17). The XDK has no
+header, import library, sample or document that declares this interface.
+Inspection shows `SmbStartup` takes no server, share, user or password
+arguments, only starts the redirector and returns a status. No export
+accepts connection settings.
+
+Missing:
+- A compatible patched ConnectX module is not present on the build PC.
+- No verified declaration or configuration contract for server, share,
+  username and password. Public reports say Aurora/FSD store them in
+  console flash files; that format is undocumented and writing flash
+  would change NAND.
+- No verified way for an ordinary title to load the module, or to create
+  `ConX:` and keep it mounted for a launched game, without a plugin
+  loader, a `launch.ini` entry or a mount owned by another app.
+
+Omni does not show a Connect button or guess an export prototype from
+this evidence. To proceed, supply a legally obtained compatible module
+and its written interface or configuration contract: how server, share
+and credentials are passed, how `ConX:` is created and kept alive across
+a title launch, and confirmation that an ordinary title may load it
+without NAND, `launch.ini` or existing driver changes.
