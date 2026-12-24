@@ -112,7 +112,9 @@ inline LaunchPlan ResolveManagedLaunch(const Request &request, const Services &s
     if (d.networkIdentity != NetworkNone && services.networkReachable &&
         !services.networkReachable(d.networkIdentity))
         return WithNetworkIdentity(OfflinePlan(d.id,
-            "Network games are offline. Start the PC server and check the PC is on the same home network."), d);
+            d.networkIdentity == NetworkConnectX ?
+                "ConnectX share is offline. Mount your compatible SMB share as ConX: and try again." :
+                "Network games are offline. Start the PC server and check the PC is on the same home network."), d);
     LaunchProvider p = d.launchProvider();
     if (p.version != LaunchProviderVersion || p.size != sizeof(LaunchProvider) ||
         !p.id || strcmp(p.id, d.id) != 0 || !p.prepare)

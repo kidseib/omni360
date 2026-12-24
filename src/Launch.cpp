@@ -210,10 +210,12 @@ static void LaunchIndieGame(const InstalledGame &game)
 // Settings is the sole owner of persisted plugin switches. Only the
 // synchronous dashboard launch path reads this in-memory snapshot.
 static OmniPlugins::PluginState g_pluginState;
+static void ConfigureConnectXProbe(bool enabled);
 
 void ConfigureLaunchPlugins(const OmniPlugins::PluginState &state)
 {
     g_pluginState = state;
+    ConfigureConnectXProbe(state.enabled[OmniPlugins::PluginConnectX]);
 }
 
 // The NetISO PC server's private address, from settings.txt's "netiso-pc: ".
@@ -234,7 +236,8 @@ static CRITICAL_SECTION g_netIsoProbeLock;
 static bool g_netIsoProbeLockReady = false;
 static HANDLE g_netIsoProbeEvent = NULL;
 static HANDLE g_netIsoProbeThread = NULL;
-static volatile LONG g_netIsoProbeOpen = 1; // 1 = online/unknown, 0 = offline
+static volatile LONG g_netIsoProbeOpen = -1; // 1 = listening, 0 = offline, -1 = unknown
+static unsigned long g_netIsoGeneration = 0; // under probe lock
 
 static int ProbeTcpPort(const char *host, int port);
 
@@ -246,17 +249,20 @@ static DWORD WINAPI NetIsoProbeWorker(LPVOID)
         EnterCriticalSection(&g_netIsoProbeLock);
         memcpy(host, g_netIsoHost, sizeof(host));
         host[sizeof(host) - 1] = '\0';
+        const unsigned long generation = g_netIsoGeneration;
         LeaveCriticalSection(&g_netIsoProbeLock);
         if (host[0] != '\0')
         {
             const int state = ProbeTcpPort(host, NETISO_PROBE_PORT);
             // -1 means the socket layer is not ready yet: keep the last
             // answer instead of reporting a false offline state.
-            if (state >= 0)
+            EnterCriticalSection(&g_netIsoProbeLock);
+            // A slow answer for an old address must not overwrite the status
+            // of a new server (or a cleared address).
+            if (state >= 0 && generation == g_netIsoGeneration)
                 InterlockedExchange(&g_netIsoProbeOpen, state);
+            LeaveCriticalSection(&g_netIsoProbeLock);
         }
-        else
-            InterlockedExchange(&g_netIsoProbeOpen, 1);
         WaitForSingleObject(g_netIsoProbeEvent, NETISO_PROBE_INTERVAL_MS);
     }
     return 0;
@@ -276,7 +282,7 @@ static void EnsureNetIsoProbe()
 void ConfigureNetIsoProbe(const char *host)
 {
     char clean[sizeof(g_netIsoHost)];
-    clean[0] = '\0';
+    memset(clean, 0, sizeof(clean));
     if (host)
     {
         while (*host == ' ')
@@ -290,11 +296,19 @@ void ConfigureNetIsoProbe(const char *host)
         }
         clean[n] = '\0';
     }
+    if (clean[0] && !OmniPlugins::PrivateIPv4(clean))
+    {
+        dprintf("[plugins] ignoring invalid NetISO PC address (expected private IPv4)\n");
+        clean[0] = '\0';
+    }
     EnsureNetIsoProbe();
     EnterCriticalSection(&g_netIsoProbeLock);
-    memcpy(g_netIsoHost, clean, sizeof(g_netIsoHost));
-    // Unknown again until the worker answers for the new address.
-    InterlockedExchange(&g_netIsoProbeOpen, 1);
+    if (strcmp(g_netIsoHost, clean) != 0)
+    {
+        memcpy(g_netIsoHost, clean, sizeof(g_netIsoHost));
+        ++g_netIsoGeneration;
+        InterlockedExchange(&g_netIsoProbeOpen, -1);
+    }
     LeaveCriticalSection(&g_netIsoProbeLock);
     if (g_netIsoProbeThread == NULL && g_netIsoProbeEvent != NULL)
         g_netIsoProbeThread = CreateThread(NULL, 64 * 1024, NetIsoProbeWorker, NULL, 0, NULL);
@@ -316,7 +330,11 @@ static int ProbeTcpPort(const char *host, int port)
     BOOL yes = TRUE;
     setsockopt(s, SOL_SOCKET, XBOX_SO_BYPASS_SECURITY, (PCSTR)&yes, sizeof(yes));
     u_long nonBlocking = 1;
-    ioctlsocket(s, FIONBIO, &nonBlocking);
+    if (ioctlsocket(s, FIONBIO, &nonBlocking) != 0)
+    {
+        closesocket(s);
+        return -1; // never attempt a blocking connect
+    }
     sockaddr_in to;
     memset(&to, 0, sizeof(to));
     to.sin_family = AF_INET;
@@ -337,19 +355,96 @@ static int ProbeTcpPort(const char *host, int port)
         wait.tv_usec = NETISO_PROBE_WAIT_MS * 1000;
         const int ready = select(0, NULL, &writable, &failed, &wait);
         open = ready > 0 && FD_ISSET(s, &writable) && !FD_ISSET(s, &failed);
+        if (open)
+        {
+            int error = 0, length = sizeof(error);
+            open = getsockopt(s, SOL_SOCKET, SO_ERROR, (char *)&error, &length) == 0 && error == 0;
+        }
     }
     closesocket(s);
     return open ? 1 : 0;
 }
 
-// The host's reachability callback for network providers. It only reads the
-// cached answer from the worker thread, so it never waits on the network.
-// Unknown host or other identities report online.
+int NetIsoProbeState()
+{
+    return (int)InterlockedCompareExchange(&g_netIsoProbeOpen, 0, 0);
+}
+
+// ConnectX is a different system driver. Check the already mounted share
+// on its own worker because an SMB timeout must not stop the NetISO probe
+// or freeze the dashboard while drawing. Never create or replace ConX:.
+static volatile LONG g_connectXEnabled = 0;
+static volatile LONG g_connectXState = -1;
+static volatile LONG g_connectXChecked = 0;
+static volatile LONG g_connectXGeneration = 0;
+static HANDLE g_connectXEvent = NULL;
+static HANDLE g_connectXThread = NULL;
+
+static DWORD WINAPI ConnectXProbeWorker(LPVOID)
+{
+    for (;;)
+    {
+        if (InterlockedCompareExchange(&g_connectXEnabled, 0, 0) != 0)
+        {
+            const LONG generation = InterlockedCompareExchange(&g_connectXGeneration, 0, 0);
+            const DWORD attributes = GetFileAttributesA("ConX:\\");
+            bool mounted = attributes != (DWORD)-1 && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            if (!mounted)
+            {
+                WIN32_FIND_DATAA found;
+                HANDLE find = FindFirstFileA("ConX:\\*", &found);
+                if (find != INVALID_HANDLE_VALUE)
+                {
+                    FindClose(find);
+                    mounted = true;
+                }
+            }
+            if (generation == InterlockedCompareExchange(&g_connectXGeneration, 0, 0))
+            {
+                InterlockedExchange(&g_connectXChecked, (LONG)GetTickCount());
+                InterlockedExchange(&g_connectXState, mounted ? 1 : 0);
+            }
+        }
+        WaitForSingleObject(g_connectXEvent, 3000);
+    }
+    return 0;
+}
+
+static void ConfigureConnectXProbe(bool enabled)
+{
+    const LONG next = enabled ? 1 : 0;
+    if (InterlockedExchange(&g_connectXEnabled, next) != next)
+    {
+        InterlockedIncrement(&g_connectXGeneration);
+        InterlockedExchange(&g_connectXState, -1);
+    }
+    if (enabled && g_connectXEvent == NULL)
+        g_connectXEvent = CreateEvent(NULL, FALSE, FALSE, NULL);
+    if (enabled && g_connectXThread == NULL && g_connectXEvent != NULL)
+        g_connectXThread = CreateThread(NULL, 64 * 1024, ConnectXProbeWorker, NULL, 0, NULL);
+    if (g_connectXEvent != NULL)
+        SetEvent(g_connectXEvent);
+}
+
+int ConnectXProbeState()
+{
+    if (InterlockedCompareExchange(&g_connectXEnabled, 0, 0) == 0)
+        return -1;
+    const LONG state = InterlockedCompareExchange(&g_connectXState, 0, 0);
+    if (state == 1 && GetTickCount() - (DWORD)InterlockedCompareExchange(&g_connectXChecked, 0, 0) > 12000)
+        return 0; // stale SMB success, e.g. the share stopped answering
+    return (int)state;
+}
+
+// Unknown NetISO server addresses preserve legacy launcher behavior. For
+// ConnectX a readable mounted share is required before touching its files.
 static bool NetworkReachableProbe(unsigned networkIdentity)
 {
-    if (networkIdentity != OmniPlugins::NetworkNetIso)
-        return true;
-    return InterlockedCompareExchange(&g_netIsoProbeOpen, 0, 0) != 0;
+    if (networkIdentity == OmniPlugins::NetworkNetIso)
+        return NetIsoProbeState() != 0;
+    if (networkIdentity == OmniPlugins::NetworkConnectX)
+        return ConnectXProbeState() == 1;
+    return true;
 }
 
 static OmniPlugins::Services PluginServices()
@@ -416,7 +511,9 @@ bool PluginGameOffline(const InstalledGame &game)
 
 static OmniPlugins::LaunchPlan PreparePluginLaunch(const InstalledGame &game)
 {
-    if (!game.folder) return OmniPlugins::EmptyPlan();
+    if (!game.folder)
+        return IsPluginNetworkFolder(game.packagePath) ?
+            OmniPlugins::BlockedPlan(0, "Network shares support folder games only.") : OmniPlugins::EmptyPlan();
     const OmniPlugins::Request request = { game.packagePath };
     const OmniPlugins::Services services = PluginServices();
     return OmniPlugins::ResolveBuiltInLaunch(request, services, g_pluginState);
@@ -450,7 +547,8 @@ static OmniPlugins::LaunchPlan PreparePathPluginLaunch(const char *file)
 {
     char folder[OmniPlugins::PathCapacity];
     if (!ParentFolderOfFile(file, folder, sizeof(folder)))
-        return OmniPlugins::EmptyPlan();
+        return IsPluginNetworkFolder(file) ?
+            OmniPlugins::BlockedPlan(0, "Invalid network game path.") : OmniPlugins::EmptyPlan();
     const OmniPlugins::Request request = { folder };
     const OmniPlugins::Services services = PluginServices();
     return OmniPlugins::ResolveBuiltInLaunch(request, services, g_pluginState);
@@ -461,13 +559,34 @@ const char *PluginLaunchBlockReasonForPath(const char *file)
     const OmniPlugins::LaunchPlan plan = PreparePathPluginLaunch(file);
     if (plan.action == OmniPlugins::BlockLaunch)
         return plan.reason;
-    if (plan.action == OmniPlugins::LaunchDefaultXex && strcmp(file, plan.executable) != 0)
-        return "NetISO tile can only start through its default.xex launcher.";
+    if (plan.action == OmniPlugins::LaunchDefaultXex && _stricmp(file, plan.executable) != 0)
+        return "A network game can only start through its default.xex.";
     return NULL;
+}
+
+static void LaunchProviderExecutable(const OmniPlugins::LaunchPlan &plan)
+{
+    if (plan.networkIdentity == OmniPlugins::NetworkConnectX)
+    {
+        // ConX: belongs to the already installed system driver; explicitly
+        // use its alias, never remount it to a guessed device object.
+        FinishLibraryCacheWrite(5000);
+        LogFlush();
+        XLaunchNewImage(plan.executable, 0);
+        dprintf("[launch] ConnectX loader refused the mounted path\n");
+        return;
+    }
+    LaunchByDriveName(plan.executable);
+    LaunchExecutable(plan.executable);
 }
 
 void LaunchInstalledGame(const InstalledGame &game)
 {
+    if (!game.folder && IsPluginNetworkFolder(game.packagePath))
+    {
+        dprintf("[launch] refused a network content package\n");
+        return;
+    }
     if (IsIndieGame(INDIE_GAMES_TITLE_ID, game.contentType) && !game.folder)
     {
         LaunchIndieGame(game);
@@ -490,8 +609,7 @@ void LaunchInstalledGame(const InstalledGame &game)
         if (plan.action == OmniPlugins::LaunchDefaultXex)
         {
             dprintf("[launch] provider %s: %s\n", plan.provider, plan.executable);
-            LaunchByDriveName(plan.executable);
-            LaunchExecutable(plan.executable);
+            LaunchProviderExecutable(plan);
             return;
         }
     }
@@ -552,7 +670,7 @@ void LaunchApp(const char *path)
         }
         if (plan.action == OmniPlugins::LaunchDefaultXex)
         {
-            if (strcmp(path, plan.executable) != 0)
+            if (_stricmp(path, plan.executable) != 0)
             {
                 dprintf("[launch] plugin %s blocked launch: %s is not the tile launcher\n",
                         plan.provider ? plan.provider : "unknown", path);
@@ -560,8 +678,7 @@ void LaunchApp(const char *path)
                 return;
             }
             dprintf("[launch] provider %s: %s\n", plan.provider, plan.executable);
-            LaunchByDriveName(plan.executable);
-            LaunchExecutable(plan.executable);
+            LaunchProviderExecutable(plan);
             return;
         }
         // An app like RetroArch is a launcher that starts its cores through
@@ -572,6 +689,11 @@ void LaunchApp(const char *path)
     }
     else
     {
+        if (IsPluginNetworkFolder(path))
+        {
+            dprintf("[launch] refused a network content package\n");
+            return;
+        }
         LaunchPackage(path, "default.xex");
     }
 }

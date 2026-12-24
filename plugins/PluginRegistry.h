@@ -5,12 +5,13 @@
 #define OMNI_PLUGIN_REGISTRY_H
 #include "sdk/PluginHost.h"
 #include "netiso/NetIsoLaunchProvider.h"
+#include "connectx/ConnectXLaunchProvider.h"
 #include "diagnostics/DiagnosticsPlugin.h"
 #include "example/ExamplePlugin.h"
 
 namespace OmniPlugins
 {
-enum BuiltinPlugin { PluginNetIso, PluginDiagnostics, PluginExample, BuiltinPluginCount };
+enum BuiltinPlugin { PluginNetIso, PluginDiagnostics, PluginExample, PluginConnectX, BuiltinPluginCount };
 
 inline const PluginDescriptor *BuiltInPlugins()
 {
@@ -23,7 +24,10 @@ inline const PluginDescriptor *BuiltInPlugins()
           "plugin-diagnostics: ", false, 0, 0, CheckSdk, NetworkNone, 0 },
         { PluginSdkVersion, sizeof(PluginDescriptor), "example", "Example plugin (SDK sample)",
           "Claims one sample folder and launches nothing. Safe to leave enabled.",
-          "plugin-example: ", false, ClaimsExample, ExampleProvider, CheckExample, NetworkNone, 0 }
+          "plugin-example: ", false, ClaimsExample, ExampleProvider, CheckExample, NetworkNone, 0 },
+        { PluginSdkVersion, sizeof(PluginDescriptor), "connectx", "Network games (ConnectX)",
+          "Read and launch extracted games on an existing ConX: SMB mount. Requires compatible ConnectX.",
+          "plugin-connectx: ", false, ClaimsConnectX, ConnectXProvider, 0, NetworkConnectX, "ConnectX" }
     };
     return descriptors;
 }
