@@ -354,12 +354,9 @@ static int ProbeTcpPort(const char *host, int port)
         wait.tv_sec = 0;
         wait.tv_usec = NETISO_PROBE_WAIT_MS * 1000;
         const int ready = select(0, NULL, &writable, &failed, &wait);
+        // Writable means connected; a refused or failed connect is reported
+        // in the failed set. The Xbox 360 XDK has no SO_ERROR option.
         open = ready > 0 && FD_ISSET(s, &writable) && !FD_ISSET(s, &failed);
-        if (open)
-        {
-            int error = 0, length = sizeof(error);
-            open = getsockopt(s, SOL_SOCKET, SO_ERROR, (char *)&error, &length) == 0 && error == 0;
-        }
     }
     closesocket(s);
     return open ? 1 : 0;
