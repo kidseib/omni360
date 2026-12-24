@@ -38,3 +38,39 @@ If no safe supported interface exists, investigate a separately scoped open-sour
 ## Priority and next investigation (Josh)
 
 ConnectX is the priority. NetISO remains separate and unchanged; do not substitute an ISO server or an SMB-to-ISO bridge for direct extracted-folder SMB launch. Focus next on obtaining a legally accessible compatible patched module already owned by the user (read-only copy from their existing Aurora plugin directory, if present), or its authorized original and compatible patch, without executing or modifying anything on the console. Inspect the module/configuration interface on the build PC to establish its expected configuration source, exact version, lifetime and whether a supported HDD or in-memory configuration method exists. Do not publish the binaries or patch, read/share actual SMB passwords, write flash, hook unknown kernel addresses, or assume the stock XDK module alone can mount the share. Report evidence, not conjecture. A verified existing module and documented no-flash setup is the fastest path; if unavailable, scope a separate open-source SMB redirector capable of surviving title transitions. An SMB reader alone is not sufficient.
+
+
+## Verification result (pass 12, 2026-12-24)
+
+No native mount integration was added and no new XEX was built. The interface could not be verified on the build PC.
+
+The authorized Xbox 360 XDK (2.0.21256.3) includes an official PowerPC copy of the Microsoft Xenon Network Redirector module (`connectx.xex`, internal exports named `CxGetVersion`, `NbtNetbios` and 22 `Smb*` calls including `SmbStartup` at ordinal 0x17). The XDK has no header, import library, sample or document that declares this interface. Inspection indicates `SmbStartup` takes no server, share, user or password arguments; it starts the redirector and returns a status. No export accepts connection settings.
+
+Missing:
+- A compatible patched ConnectX module is not present on the build PC.
+- No verified declaration or configuration contract for server, share, username and password. Public reports say Aurora/FSD store them in console flash files; that format is undocumented and writing flash would change NAND.
+- No verified way for an ordinary title to load the module, or to create `ConX:` and keep it mounted for a launched game, without a plugin loader, a `launch.ini` entry or a mount owned by another app.
+
+Omni does not show a Connect button or guess an export prototype from this evidence. A legally obtained compatible module and its written interface/configuration contract are still required.
+
+### Additional material checked (pass 13, 2026-12-24)
+
+Two community FreeStyle Dash 2.2 / ConnectX archives were inspected. `connectxplugin.zip` holds a prebuilt 79,872-byte PowerPC `connectx.xex` (SHA-256 `7cace98c5a74891f78d2d6dd3b04d071c4d2c9f06dd6d8c796bfd9887a86f67b`, the published pre-patched copy). `connectxpatch.zip` holds `connectx_patch.xexp` and a `ReadMe.txt`. The ReadMe says the module is a FreeStyle Dash 2.2 plugin: patch a devkit `connectx.xex` v2.0.20353.0 with `xextool`, put it in the FSD plugins folder, enter share, username and password in the FSD plugin settings, and cold reboot before `ConX:` appears.
+
+The archives contain no source code, header, import library, prototype or documented configuration format, and no PC tool. They do not show how an ordinary dashboard title can pass server, share or credentials, or load the module without an FSD plugin loader, a reboot and console flash state. The XDK 2.0.21256.3 module from pass 12 is a different version from the v2.0.20353.0 base this patch targets. The missing evidence is unchanged, so no mount UI or build was added.
+
+### Pass 14 module analysis (2026-12-24)
+
+Branch basis: local master at `cad8fea`; `origin/master` is `f09ec1c` (newer than `a0136f5`). No source, UI or build change was made. The supplied `connectx.xex` and `connectx_patch.xexp` were decoded without running them on the console.
+
+The xexp contains one delta record. It changes only 14 literal bytes in the image (RVA `0x1e830`, length `0x7fe0`), all in the immediate byte of `li r3, 2` instructions in the module's `NetDll_*` wrapper functions (XNetStartup `0x23784`, XNetRandom `0x23798`, XNetGetTitleXnAddr `0x237a0`, XnpGetConfigStatus `0x237b0`, and the WSAStartupEx/socket/closesocket/setsockopt/getsockname/bind/connect/listen/accept/select/recvfrom/sendto wrappers at `0x2634c`-`0x267c8`). Two further 8-byte wrapper bodies at `0x237a0`/`0x237b0` are produced by output back-references to the same `li r3, 2` pattern. This changes the first `caller` argument passed to XAM from `XNCALLER_TITLE` (1) to `XNCALLER_SYSAPP` (2). The patch adds no code, string, import, export, config read or credential store. The module imports 62 xboxkrnl and 18 xam functions; exports 24 functions by ordinal (`CxGetVersion` 0x4000, `NbtNetbios` 0x40f0, 22 `Smb*`, `SmbStartup` ordinal 23 at 0x42d0, `SmbWriteFile` ordinal 24 at 0x4330).
+
+The SMB session-setup code at `0x16008` calls `ExGetXConfigSetting(category=3, setting=0x10, buf, 0x100, NULL)`, the Xbox 360 `XCONFIG_USER_CATEGORY` / `XCONFIG_USER_SMB_CONFIG` 256-byte setting. It splits the ASCII string at the first two tab characters and converts three fields with `MultiByteToWideChar` into the session structure: field 1 to offset `+0x204` (max 0x100 wide chars, default `Xenon`), field 2 to offset `+2` (max 0x100 wide chars, default `Default0000`), field 3 to offset `+0x406` (max 0x0F wide chars, default empty). No password field, password string, password hash or exported setter appears in the module. Authentication calls through a host-provided pointer at BSS RVA `0x289d4` (with the `Negotiate` package name and session strings); that pointer is not set by code in the module. `SmbStartup()` takes no arguments and calls subsystem init (`0x13310`). Object-namespace setup (`\\Network`, `\\Network\\Smb`, `\\Network\\RealSmb`, etc.) is done by `0x4338`, reached from `NbtNetbios` opcode 1, and uses two host tables passed in r5/r7 and stored at BSS `0x2879c`/`0x287a0`. The module does not create those tables itself.
+
+Missing evidence, still blocking a real standalone mount:
+- The password path and complete XConfig `SMBConfig` format used by FSD/Aurora: the module parses only three fields and has no password setter; Aurora/FSD host glue is required and is not in the archives.
+- The host callback contract for `NbtNetbios` opcode 1 (the r5/r7 table layouts at `0x2879c`/`0x287a0`) needed to initialize the redirector and create the `\\Network\\Smb` object namespace that exposes `ConX:`. This ABI is undocumented and is not self-contained in the module.
+- XConfig (category 3, setting 0x10) is flash/NAND-backed console config; the public setter `ExSetXConfigSetting` writes NAND and is forbidden by this project's constraints. No verified in-memory or HDD-only override contract exists without hooking kernel internals.
+- A legally obtained unpatched devkit `connectx.xex` v2.0.20353.0 is still needed to regenerate and verify the patch base; only the community pre-patched copy was supplied. An ordinary title cannot load and mount this module by calling `SmbStartup` alone; `SmbStartup` returns `0x80004005` until the redirector is initialized through the FSD/Aurora host path.
+
+No fake Connect UI was added and no XEX was built.
