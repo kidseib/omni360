@@ -137,3 +137,37 @@ Use the new branch XEX (not preview.2); a separate test folder is recommended.
 7. Verify launch.ini, softmod files, drivers and owned game folders have not been changed. Report the exact XEX commit and any failure log with secrets redacted.
 
 Host tests parse the actual published catalog, reject malformed/oversized/unsafe inputs, check the opt-in and installation lifecycle, and run the earlier SDK tests. The console HTTPS worker and UI are NOT yet tested on hardware. Official verified catalog/signature integration and external native plugin downloads are not included.
+
+## Preview.5 — community catalog and ConnectX settings
+
+Source-only candidate; build it with the XDK first. Preview.4 and earlier do
+not have these changes. No new XEX has been built yet.
+
+1. Fresh settings: Settings > Plugins shows plugin sources and
+   "No plugins installed". No bundled plugin or bundled catalog appears.
+   Allow community sources is off.
+2. Enable community sources. Add source 1 and type `maid\catalog.json`; expect
+   "Source not saved" with a reason that it is a user/file path, not
+   `owner/repository`. Try `kidseib/o360p` (or `kidseib/omni360-community-plugins`);
+   expect Ready and 2 compatible offers (NetISO and ConnectX; the older catalog's
+   extra sample IDs are skipped). Test `https://raw.githubusercontent.com/kidseib/omni360-community-plugins/main/catalog.json`
+   and a missing repo; the latter must show `Failed: HTTP 404...`, not a bare
+   FAILED. Reopen Settings: an unfetched or failed source retries.
+3. Install NetISO from source: status installed/off, relaunch and confirm off.
+   Enable, relaunch and confirm enabled. Disable, Remove, confirm gone.
+   Install ConnectX the same way. If a catalog with a higher version (for
+   example 1.0.1) is used, Update appears and records the new version while
+   keeping the code from this build.
+4. Enable ConnectX and configure Server `ErrorPC`, Share `XboxGames`, Username
+   `xbox`, Folder `ConX:\Games`, and set the password for the session. Check
+   that `settings.txt` stores server/share/user/folder but NOT the password,
+   and that logs contain no password. Press Connect: expect the message that
+   native ConnectX mount is not implemented and to use an existing `ConX:`
+   mount. With a compatible ConnectX mount already present, the probe should
+   show Mounted and library games on `ConX:\Games` should scan and launch.
+   Disconnect must not close a mount owned by ConnectX.
+5. Disable/remove ConnectX: the session password clears. Confirm `launch.ini`,
+   NAND, softmod files, drivers and game folders are unchanged.
+6. NetISO regression: configure `netiso-pc:`, check port reachability, scan
+   and launch an owned tile, test server off/on, Storage exclusion and local
+   copy preference as in the earlier checklist.
