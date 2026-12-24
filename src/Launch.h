@@ -33,6 +33,16 @@ void ConfigureNetIsoProbe(const char *host);
 // Cached, non-blocking status: -1 unknown, 0 offline, 1 reachable.
 int NetIsoProbeState();
 int ConnectXProbeState();
+
+// ConnectX settings workflow (ConnectXConnection.h). The worker validates TCP
+// reachability and ConX: readability; password validation happens before
+// this call and the password is not kept here or logged. State is one of
+// OmniPlugins::ConnectXState; message is static text for the status line.
+void ConnectXBeginConnect(const char *server, const char *share, const char *user, bool testOnly);
+void ConnectXDisconnect();
+int ConnectXConnectionState();
+int ConnectXTestState(); // -1 unknown, 0 test failed, 1 TCP reachable
+const char *ConnectXConnectionMessage();
 bool IsPluginNetworkGame(const InstalledGame &game);
 bool IsPluginNetworkFolder(const char *folder);
 const char *PluginNetworkName(const InstalledGame &game);

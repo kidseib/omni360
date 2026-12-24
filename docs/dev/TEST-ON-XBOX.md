@@ -1,5 +1,74 @@
 # Manual Xbox test — Josh
 
+## Pass 16 candidate — ConnectX connection UI (physical Xbox tests still required)
+
+Status: source built after pass 16. Native SMB mounting is BLOCKED (see
+`docs/dev/CONNECTX-MOUNT-MISSION.md`); Connect reports Error with the exact
+missing-API message. Do not expect `ConX:` to mount from this build yet.
+Build details (filename, size, SHA256, commit) are in the delivery message
+and `BUILD-INFO.txt`.
+
+PC/emulator tests already passed: seven C++03 host tests (including new
+`connectx_connection_test.cpp`), Python catalog contract test, NetISO PC
+self-test, doc link check. These do not prove SMB mount or Xbox behavior.
+
+### Windows 11 desktop preparation (do this first)
+
+Full details and security notes: `docs/dev/CONNECTX-NETISO.md`. Summary:
+
+1. Create a local Windows account with a non-empty password (for example
+   `xboxshare`). Blank passwords and guest logons are rejected by Windows 11.
+2. Create `D:\XboxShare`, put one owned extracted game folder in it (for
+   example `Example\default.xex`). Advanced Sharing → share it; add
+   `xboxshare` with Read (add Change only if saves must write). Confirm the
+   folder's Security tab also grants that account.
+3. Set the network profile to Private and allow File and Printer Sharing in
+   Windows Firewall for Private (or an inbound TCP 445 rule for the Xbox IP).
+4. Enable optional feature **SMB 1.0/CIFS File Sharing Support** (admin
+   PowerShell: `Enable-WindowsOptionalFeature -Online -FeatureName SMB1Protocol -All`).
+   The Xbox 360 ConnectX redirector is SMB1-only (NT LM 0.12); SMB2/SMB3
+   cannot work with it. Keep SMB1 on an isolated private LAN only and disable
+   it after testing with `Disable-WindowsOptionalFeature -Online -FeatureName SMB1Protocol`.
+5. Note the PC IPv4 address (`ipconfig`), e.g. `192.168.1.50`. Optional PC
+   check: `Test-NetConnection 192.168.1.50 -Port 445` must succeed.
+
+### Tests on the Xbox
+
+Use a separate dashboard folder; back up `settings.txt` and `launch.ini`
+privately. Do not change DashLaunch, Aurora, drivers or NAND.
+
+1. Launch the new XEX from your file manager. About must show
+   `v0.43.0-plugin-preview.5`. Confirm `launch.ini`, Aurora and driver files
+   are unchanged.
+2. Settings > Plugins: ConnectX and NetISO are still off on fresh settings.
+   Enable ConnectX only; NetISO stays independent.
+3. Open the ConnectX connection section. Check rows: PC address, Share name,
+   Username, Password, Connection, Last result, plus existing Folder row.
+4. Enter PC address `192.168.1.50` (or PC name ≤ 15 chars), share
+   `XboxShare`, username `PCNAME\xboxshare` or `xboxshare`. Confirm invalid
+   input is rejected with a clear message (e.g. `8.8.8.8`, `Games/Sub`).
+5. Enter the password. It must show `Saved (hidden)`; never a clear value.
+   Rename `settings.txt`/check contents: password must not appear there.
+6. Select **Test** with the PC on and SMB1 enabled: expect TCP 445 reachable
+   and `ConX: is not mounted` message (native mount blocked). Turn PC off and
+   Test again: expect the TCP 445 error message. Check `Details` shows the
+   full message and logs contain no password.
+7. Select **Connect**: status goes Connecting, then Error with the
+   missing-native-API message. `ConX:` must not appear in Files. This is the
+   expected fail-closed result for this build; record the exact message.
+8. Select **Disconnect**: status returns to Disconnected. Reconnect test.
+   Disable ConnectX while an attempt runs; no stale result may overwrite the
+   disabled state.
+9. Exit and relaunch Omni. Server, share and username must persist; Password
+   must still show `Saved (hidden)`. Select Clear: username and password are
+   removed, server/share stay. Re-enter credentials and confirm persistence.
+10. Launch a local game after using the ConnectX section; it must still work.
+11. Report PASS/FAIL/NOT TESTED for each numbered step. Actual ConX: mount,
+    folder browse, file read, disconnect/reconnect of a real mount and game
+    launch from the Windows 11 share remain NOT TESTED until a verified native
+    mount API exists. Hardware tests are yours to run; no agent console is
+    available.
+
 ## Current candidate — 2026-12-24
 
 New build to test: preview release `v0.43.0-plugin-preview.2` — `Omni360.xex`, 21,843,968 bytes, SHA256 `D8F7482A0BE7F7703DEBF91A8DD9F41C70ECB9F23C7D06509579FEA69F146A2E`, built from commit `6e7770e3439211bf7b58d92bdf53e8e86f720fe3` (`master`, upstream 0.43.0-beta plus the plugin work) on 2026-12-24 with Visual Studio 2010 Ultimate and Xbox 360 XDK 2.0.21256.3. Version string: `0.43.0-plugin-preview.2`. `BUILD-INFO.txt` matches the commit.

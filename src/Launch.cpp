@@ -19,6 +19,7 @@ DESCRIPTION : Starting games and other apps. See Launch.h.
 #include "GameMarks.h"     // LaunchFileFor, issue #70
 #include "FolderGames.h"   // FolderGameExecutable: a port's own .xex, issue #124
 #include "../plugins/PluginRegistry.h" // source-level launch extensions
+#include "../plugins/connectx/ConnectXConnection.h" // ConnectX settings and state
 
 // NTSTATUSes, which xtl.h doesn't define.
 extern "C" LONG XexGetModuleHandle(PSZ moduleName, PHANDLE outHandle);
@@ -380,10 +381,191 @@ static char g_connectXRoot[OmniPlugins::PathCapacity] = "";
 static HANDLE g_connectXEvent = NULL;
 static HANDLE g_connectXThread = NULL;
 
+// Connection workflow: configuration stays in the dashboard; the worker only
+// tests TCP 445 and checks whether ConX: is readable. No password is kept
+// here. The native mount itself remains blocked until a verified API exists.
+static CRITICAL_SECTION g_connectXConnLock;
+static bool g_connectXConnLockReady = false;
+static OmniPlugins::ConnectXConnection g_connectXConn;
+static char g_connectXServer[64] = "";
+static char g_connectXShare[81] = "";
+static char g_connectXUser[81] = "";
+static bool g_connectXConnectRequested = false;
+static bool g_connectXTestOnly = false;
+static unsigned long g_connectXRequestTicket = 0;
+static volatile LONG g_connectXTestResult = -1; // -1 unknown, 0 failed, 1 reachable
+static char g_connectXMessage[192] = "";
+
+static void EnsureConnectXConnLock()
+{
+    if (!g_connectXConnLockReady)
+    {
+        InitializeCriticalSection(&g_connectXConnLock);
+        g_connectXConnLockReady = true;
+    }
+}
+
+static bool ConnectXShareReadable()
+{
+    char root[OmniPlugins::PathCapacity];
+    EnterCriticalSection(&g_connectXLock);
+    strcpy(root, g_connectXRoot[0] ? g_connectXRoot : "ConX:");
+    LeaveCriticalSection(&g_connectXLock);
+    char directory[OmniPlugins::PathCapacity], pattern[OmniPlugins::PathCapacity];
+    if (!OmniPlugins::ConnectXProbePaths(root, directory, pattern, sizeof(directory)))
+        return false;
+    const DWORD attributes = GetFileAttributesA(directory);
+    if (attributes != (DWORD)-1 && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
+        return true;
+    WIN32_FIND_DATAA found;
+    HANDLE find = FindFirstFileA(pattern, &found);
+    if (find != INVALID_HANDLE_VALUE)
+    {
+        FindClose(find);
+        return true;
+    }
+    return false;
+}
+
+static void ConnectXProcessRequest()
+{
+    char server[sizeof(g_connectXServer)], share[sizeof(g_connectXShare)];
+    bool run = false, testOnly = false;
+    unsigned long ticket = 0;
+    EnsureConnectXConnLock();
+    EnterCriticalSection(&g_connectXConnLock);
+    if (g_connectXConnectRequested && g_connectXConn.IsConnecting(g_connectXRequestTicket))
+    {
+        run = true;
+        testOnly = g_connectXTestOnly;
+        ticket = g_connectXRequestTicket;
+        strcpy(server, g_connectXServer);
+        strcpy(share, g_connectXShare);
+        g_connectXConnectRequested = false;
+        InterlockedExchange(&g_connectXTestResult, -1);
+    }
+    LeaveCriticalSection(&g_connectXConnLock);
+    if (!run)
+        return;
+    // A short TCP check to the SMB port. This proves the PC is reachable; it
+    // is not a mount and does not report Connected on its own.
+    const int reachable = ProbeTcpPort(server, 445);
+    EnterCriticalSection(&g_connectXConnLock);
+    if (!g_connectXConn.IsConnecting(ticket))
+    {
+        LeaveCriticalSection(&g_connectXConnLock);
+        return; // disconnected while the TCP check ran
+    }
+    if (testOnly)
+    {
+        g_connectXConn.Cancel();
+        InterlockedExchange(&g_connectXTestResult, reachable == 1 ? 1 : 0);
+        if (reachable != 1)
+            _snprintf(g_connectXMessage, sizeof(g_connectXMessage), "%s",
+                      OmniPlugins::ConnectXErrorText(OmniPlugins::CXErrorServerUnreachable));
+        else if (ConnectXShareReadable())
+            _snprintf(g_connectXMessage, sizeof(g_connectXMessage), "%s",
+                      "Server answered and ConX: is readable.");
+        else
+            _snprintf(g_connectXMessage, sizeof(g_connectXMessage), "%s",
+                      "Server answered on TCP 445, but ConX: is not mounted. The native ConnectX mount API is not available in this build.");
+        g_connectXMessage[sizeof(g_connectXMessage) - 1] = '\0';
+        LeaveCriticalSection(&g_connectXConnLock);
+        return;
+    }
+    if (reachable != 1)
+    {
+        g_connectXConn.Fail(ticket, OmniPlugins::CXErrorServerUnreachable);
+        _snprintf(g_connectXMessage, sizeof(g_connectXMessage), "%s",
+                  OmniPlugins::ConnectXErrorText(OmniPlugins::CXErrorServerUnreachable));
+    }
+    else if (ConnectXShareReadable())
+    {
+        g_connectXConn.Complete(ticket);
+        _snprintf(g_connectXMessage, sizeof(g_connectXMessage), "%s",
+                  "Connected. ConX: is readable.");
+    }
+    else
+    {
+        // Deliberately fail closed: TCP reachability is not a mount. The
+        // module has no exported call that takes server, share, user or
+        // password, and its host callback tables are not documented.
+        g_connectXConn.Fail(ticket, OmniPlugins::CXErrorMountUnavailable);
+        _snprintf(g_connectXMessage, sizeof(g_connectXMessage), "%s",
+                  OmniPlugins::ConnectXErrorText(OmniPlugins::CXErrorMountUnavailable));
+    }
+    g_connectXMessage[sizeof(g_connectXMessage) - 1] = '\0';
+    LeaveCriticalSection(&g_connectXConnLock);
+}
+
+void ConnectXBeginConnect(const char *server, const char *share, const char *user, bool testOnly)
+{
+    EnsureConnectXConnLock();
+    EnterCriticalSection(&g_connectXConnLock);
+    if (g_connectXConn.state == OmniPlugins::ConnectXConnecting)
+    {
+        LeaveCriticalSection(&g_connectXConnLock);
+        return;
+    }
+    strncpy(g_connectXServer, server ? server : "", sizeof(g_connectXServer) - 1);
+    g_connectXServer[sizeof(g_connectXServer) - 1] = '\0';
+    strncpy(g_connectXShare, share ? share : "", sizeof(g_connectXShare) - 1);
+    g_connectXShare[sizeof(g_connectXShare) - 1] = '\0';
+    strncpy(g_connectXUser, user ? user : "", sizeof(g_connectXUser) - 1);
+    g_connectXUser[sizeof(g_connectXUser) - 1] = '\0';
+    g_connectXRequestTicket = g_connectXConn.Begin();
+    g_connectXConnectRequested = true;
+    g_connectXTestOnly = testOnly;
+    g_connectXMessage[0] = '\0';
+    InterlockedExchange(&g_connectXTestResult, -1);
+    LeaveCriticalSection(&g_connectXConnLock);
+    dprintf("[connectx] %s requested for %s\\%s\n", testOnly ? "test" : "connect",
+            g_connectXServer, g_connectXShare);
+    if (g_connectXEvent != NULL)
+        SetEvent(g_connectXEvent);
+}
+
+void ConnectXDisconnect()
+{
+    EnsureConnectXConnLock();
+    EnterCriticalSection(&g_connectXConnLock);
+    const bool wasBusy = g_connectXConn.state != OmniPlugins::ConnectXDisconnected;
+    g_connectXConn.Disconnect();
+    g_connectXConnectRequested = false;
+    g_connectXTestOnly = false;
+    _snprintf(g_connectXMessage, sizeof(g_connectXMessage), "%s",
+              wasBusy ? "Disconnected. No ConX: mount owned by Omni was changed." : "Disconnected.");
+    g_connectXMessage[sizeof(g_connectXMessage) - 1] = '\0';
+    LeaveCriticalSection(&g_connectXConnLock);
+    dprintf("[connectx] disconnect requested; existing mounts are left alone\n");
+    if (g_connectXEvent != NULL)
+        SetEvent(g_connectXEvent);
+}
+
+int ConnectXConnectionState()
+{
+    EnsureConnectXConnLock();
+    EnterCriticalSection(&g_connectXConnLock);
+    const int state = (int)g_connectXConn.state;
+    LeaveCriticalSection(&g_connectXConnLock);
+    return state;
+}
+
+int ConnectXTestState()
+{
+    return (int)InterlockedCompareExchange(&g_connectXTestResult, 0, 0);
+}
+
+const char *ConnectXConnectionMessage()
+{
+    return g_connectXMessage;
+}
+
 static DWORD WINAPI ConnectXProbeWorker(LPVOID)
 {
     for (;;)
     {
+        ConnectXProcessRequest();
         char root[OmniPlugins::PathCapacity];
         EnterCriticalSection(&g_connectXLock);
         strcpy(root, g_connectXRoot);
@@ -425,6 +607,15 @@ static DWORD WINAPI ConnectXProbeWorker(LPVOID)
 
 static void ConfigureConnectXProbe(bool enabled, const char *root)
 {
+    EnsureConnectXConnLock();
+    if (!enabled)
+    {
+        EnterCriticalSection(&g_connectXConnLock);
+        g_connectXConn.Disconnect();
+        g_connectXConnectRequested = false;
+        g_connectXTestOnly = false;
+        LeaveCriticalSection(&g_connectXConnLock);
+    }
     if (!g_connectXLockReady)
     {
         InitializeCriticalSection(&g_connectXLock);

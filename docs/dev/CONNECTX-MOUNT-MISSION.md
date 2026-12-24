@@ -149,3 +149,72 @@ Missing evidence, still blocking a real standalone mount:
   and mount this module by calling `SmbStartup` alone; `SmbStartup` returns
   `0x80004005` until the redirector is initialized through the FSD/Aurora
   host path. No fake Connect UI was added and no XEX was built.
+
+
+## Pass 16 delivery: in-Omni ConnectX feature and remaining blocker (2026-12-24)
+
+Implemented in source (`master`, preview.5):
+
+- `plugins/connectx/ConnectXConnection.h`: shared C++03 validation,
+  normalisation (`DESKTOP-PC` upper-case, private IPv4), `\\SERVER\Share`
+  UNC helper, password masking, error text and a generation-checked state
+  machine (Disconnected/Connecting/Connected/Error, stale results ignored,
+  disconnect/cancel).
+- `src/Launch.cpp/.h`: ConnectX connection worker integrated with the existing
+  probe; TCP 445 reachability test and ConX: readability check; stale result
+  protection; Disconnect resets state only and never unmounts a mount owned
+  by another app. The password is not passed to the worker or kept.
+- `src/main.cpp`: Settings > Plugins > ConnectX connection section with PC
+  address, share name, username, masked password, Edit/Clear credentials,
+  Connect, Test, Disconnect, status and Details. Server/share/username persist
+  in `settings.txt` under `connectx-server: `, `connectx-share: `,
+  `connectx-username: `. Password persists in `game:\connectx.cred`,
+  XOR-obfuscated with a checksum (obfuscation, not strong encryption; never
+  in settings.txt or logs; Clear removes it). Existing ConX: Folder scan
+  adapter and NetISO are unchanged; plugins stay disabled by default.
+- `plugins/tests/connectx_connection_test.cpp`: validation, masking, UNC,
+  state, stale results, disconnect and error-text tests. All seven host C++
+  tests, the Python catalog test, NetISO PC self-test and doc link check pass.
+- Windows 11 sharing guide and physical Xbox test procedure added to
+  `docs/dev/CONNECTX-NETISO.md` and `docs/dev/TEST-ON-XBOX.md`.
+
+Connect/Test fail closed: if the PC answers on TCP 445 but `ConX:` is not
+readable, Connect sets Error with the exact missing-API message and does not
+report success. The actual mount remains blocked by the following evidence,
+verified against the installed official XDK 2.0.21256.3 module/PDB and the
+supplied community module:
+
+1. Official module exports (24): `CxGetVersion` 0x3000, `NbtNetbios` 0x30f0,
+   22 `Smb*`, `SmbStartup` ordinal 23 at 0x32d0, `SmbWriteFile` 0x3330.
+   `SmbStartup` takes no arguments, calls `SmbpStartup` 0x12688 and returns
+   E_FAIL if the redirector init chain fails. No exported call takes server,
+   share, username or password.
+2. Connection path is internal: `RdrWNetAddConnection3W` 0xedf0 (not
+   exported) stores password at connection+0x38, username at +0xc and calls
+   `SessionConnect` 0x8710. `SessionConnect` calls `[0x980277c0]+0x20`, a
+   host callback installed via `NbtNetbios` opcode 1 (stores r5/r7 into
+   `.data` 0x980277bc/0x980277c0). The table layout and callback ABI are not
+   documented and no host glue is present in the module or public FSD source
+   (FSD's ConnectX glue is not released).
+3. Configuration is read at 0x154f8 via `ExGetXConfigSetting(3, 0x10, ...)`
+   (`XCONFIG_USER_SMB_CONFIG`, 256-byte tab-separated ASCII; only three
+   fields, defaults Xenon / Default0000 / empty; no password field). It is
+   NAND/flash-backed; `ExSetXConfigSetting` writes NAND and is forbidden.
+4. `g_pfnAcquireCredentialsHandle` 0x279f4 and
+   `g_pfnInitializeSecurityContext` 0x27a00 exist in `.data`; `xam.xex`
+   exports are resolved via `XexGetProcedureAddress` stub 0x25b08. The
+   credential/host authentication path remains undocumented.
+5. The supplied `connectx.xex` (v2.0.20353.0, 79,872 bytes, sha256
+   7cace98c5a74891f78d2d6dd3b04d071c4d2c9f06dd6d8c796bfd9887a86f67b) is
+   pre-patched with 14 bytes (`li r3,2` caller TITLE->SYSAPP); it adds no
+   config or credential code. It cannot be placed in the repository (XDK /
+   proprietary module binaries forbidden), and the unpatched base is not
+   supplied. Title-level loading of this NAND system component is unverified.
+6. Windows 11 uses SMB2/3 by default; the Xbox 360 redirector is SMB1-only
+   (NT LM 0.12). Enabling SMB1 is required, is insecure outside a private test
+   LAN, and is documented as such; SMB2/SMB3 compatibility is not claimed.
+
+A real native mount still needs a documented, non-NAND credential/config and
+initialization contract (the host callback table ABI and auth path) or an
+approved different design. No unverified prototype, address hook or fake
+mount was added.

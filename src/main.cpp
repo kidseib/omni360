@@ -28,6 +28,7 @@ end-to-end on real hardware against a real 27-game library.
 #include "ScanProgress.h" // a library read's progress, issue #21
 #include "Launch.h"
 #include "../plugins/PluginRegistry.h"
+#include "../plugins/connectx/ConnectXConnection.h"
 #include "../plugins/catalog/CommunityCatalog.h"
 #include "Trainers.h" // the cheat picker
 #include "LibraryCache.h"
@@ -4349,6 +4350,7 @@ static void ApplyPluginSettings()
     ConfigureNetIsoProbe(g_pluginSettings.enabled[OmniPlugins::PluginNetIso] ? host : "");
     char root[MAX_TEXT_LENGTH];
     ConnectXLibraryRoot(root, sizeof(root));
+    ConnectXRefreshCredentialState();
     ConfigureLaunchPlugins(g_pluginSettings, root);
 }
 
@@ -4616,6 +4618,223 @@ static bool ConfigureNetworkProvider(int index)
     }
     ApplyPluginSettings();
     return true;
+}
+
+// ConnectX connection settings. Server, share and username live in settings.txt
+// under their own keys. The password lives in a separate file, obfuscated so
+// it is not plain text in settings.txt or an FTP listing; this is NOT strong
+// encryption and the file must stay on the console. It is never logged.
+#define CONNECTX_CRED_FILE "game:\\connectx.cred"
+static bool g_connectXHasPassword = false;
+
+static bool SaveConnectXPassword(const char *password)
+{
+    if (!password || !*password)
+    {
+        DeleteFileA(CONNECTX_CRED_FILE);
+        g_connectXHasPassword = false;
+        return true;
+    }
+    const size_t len = strlen(password);
+    if (len == 0 || len > 127)
+        return false;
+    unsigned char data[128];
+    static const unsigned char key[16] = { 0x4F, 0x6D, 0x6E, 0x69, 0x33, 0x36, 0x30, 0x43,
+                                           0x58, 0x4B, 0x65, 0x79, 0x21, 0x37, 0x5A, 0x71 };
+    unsigned char check = 0;
+    for (size_t i = 0; i < len; ++i)
+    {
+        data[i] = (unsigned char)password[i] ^ key[i & 15];
+        check = (unsigned char)(check + (unsigned char)password[i]);
+    }
+    data[len] = check;
+    FILE *f = NULL;
+    if (fopen_s(&f, CONNECTX_CRED_FILE, "wb") != 0 || f == NULL)
+        return false;
+    bool ok = fwrite(data, 1, len + 1, f) == len + 1;
+    fclose(f);
+    SecureZeroMemory(data, sizeof(data));
+    if (!ok)
+        DeleteFileA(CONNECTX_CRED_FILE);
+    g_connectXHasPassword = ok;
+    return ok;
+}
+
+static void ConnectXRefreshCredentialState()
+{
+    g_connectXHasPassword = false;
+    FILE *f = NULL;
+    if (fopen_s(&f, CONNECTX_CRED_FILE, "rb") != 0 || f == NULL)
+        return;
+    unsigned char header[2];
+    const size_t got = fread(header, 1, sizeof(header), f);
+    fclose(f);
+    g_connectXHasPassword = got >= 2;
+}
+
+static bool LoadConnectXPassword(char *out, size_t capacity)
+{
+    if (!out || capacity == 0)
+        return false;
+    out[0] = '\0';
+    FILE *f = NULL;
+    if (fopen_s(&f, CONNECTX_CRED_FILE, "rb") != 0 || f == NULL)
+        return false;
+    unsigned char data[129];
+    const size_t got = fread(data, 1, sizeof(data), f);
+    fclose(f);
+    if (got < 2 || got > sizeof(data) || got - 1 >= capacity)
+        return false;
+    static const unsigned char key[16] = { 0x4F, 0x6D, 0x6E, 0x69, 0x33, 0x36, 0x30, 0x43,
+                                           0x58, 0x4B, 0x65, 0x79, 0x21, 0x37, 0x5A, 0x71 };
+    unsigned char check = 0;
+    for (size_t i = 0; i + 1 < got; ++i)
+    {
+        const unsigned char c = data[i] ^ key[i & 15];
+        out[i] = (char)c;
+        check = (unsigned char)(check + c);
+    }
+    out[got - 1] = '\0';
+    g_connectXHasPassword = got - 1 > 0;
+    return check == data[got - 1];
+}
+
+static bool EditConnectXField(int field)
+{
+    char current[128] = "";
+    const char *title = NULL;
+    const char *help = NULL;
+    if (field == 0)
+    {
+        GetSettingsShort("connectx-server: ", current, sizeof(current));
+        title = "ConnectX PC address";
+        help = "Private IPv4 (192.168.x.x) or up to 15 character computer name. Leave blank to clear.";
+    }
+    else if (field == 1)
+    {
+        GetSettingsShort("connectx-share: ", current, sizeof(current));
+        title = "ConnectX share name";
+        help = "Shared folder name on the PC, not a path. Leave blank to clear.";
+    }
+    else if (field == 2)
+    {
+        GetSettingsShort("connectx-username: ", current, sizeof(current));
+        title = "ConnectX username";
+        help = "Windows account for the share (user or DOMAIN\\user). Leave blank to clear.";
+    }
+    else
+    {
+        title = "ConnectX password";
+        help = "Windows account password. Leave blank to clear the saved password.";
+    }
+    WCHAR wide[128], wideTitle[64], wideHelp[192];
+    NarrowToWide(current, wide, 128);
+    NarrowToWide(title, wideTitle, 64);
+    NarrowToWide(help, wideHelp, 192);
+    std::string typed;
+    if (OpenKeyboardToString(XUSER_INDEX_ANY, &typed, wideTitle, wideHelp, wide) != ERROR_SUCCESS)
+        return false;
+    TrimInPlace(typed);
+    if (field == 0)
+    {
+        char normalized[64];
+        if (!typed.empty())
+        {
+            if (!OmniPlugins::NormalizeConnectXServer(typed.c_str(), normalized, sizeof(normalized)) ||
+                !OmniPlugins::ValidConnectXServer(normalized))
+            {
+                ShowMessageUI("Invalid PC address", OmniPlugins::ConnectXErrorText(OmniPlugins::CXErrorServerInvalid), NULL);
+                return false;
+            }
+        }
+        else normalized[0] = '\0';
+        if (!SetSettingsValue("connectx-server: ", normalized))
+        {
+            ShowMessageUI("Not saved", "Could not write settings.txt.", NULL);
+            return false;
+        }
+    }
+    else if (field == 1)
+    {
+        if (!typed.empty() && !OmniPlugins::ValidConnectXShare(typed.c_str()))
+        {
+            ShowMessageUI("Invalid share name", OmniPlugins::ConnectXErrorText(OmniPlugins::CXErrorShareInvalid), NULL);
+            return false;
+        }
+        if (!SetSettingsValue("connectx-share: ", typed.c_str()))
+        {
+            ShowMessageUI("Not saved", "Could not write settings.txt.", NULL);
+            return false;
+        }
+    }
+    else if (field == 2)
+    {
+        if (!typed.empty() && !OmniPlugins::ValidConnectXUsername(typed.c_str()))
+        {
+            ShowMessageUI("Invalid username", OmniPlugins::ConnectXErrorText(OmniPlugins::CXErrorUsernameInvalid), NULL);
+            return false;
+        }
+        if (!SetSettingsValue("connectx-username: ", typed.c_str()))
+        {
+            ShowMessageUI("Not saved", "Could not write settings.txt.", NULL);
+            return false;
+        }
+    }
+    else
+    {
+        if (!typed.empty() && !OmniPlugins::ValidConnectXPassword(typed.c_str()))
+        {
+            ShowMessageUI("Invalid password", OmniPlugins::ConnectXErrorText(OmniPlugins::CXErrorPasswordInvalid), NULL);
+            return false;
+        }
+        if (!SaveConnectXPassword(typed.c_str()))
+            ShowMessageUI("Password not saved", "Could not write the ConnectX credential file.", NULL);
+    }
+    return true;
+}
+
+static void ClearConnectXCredentials()
+{
+    SaveConnectXPassword("");
+    SetSettingsValue("connectx-username: ", "");
+    ConnectXRefreshCredentialState();
+    ShowMessageUI("ConnectX credentials cleared", "Saved username and password were removed. Server and share were kept.", NULL);
+}
+
+static void RunConnectXConnect(bool testOnly)
+{
+    char server[64], share[128], user[96], password[128];
+    GetSettingsShort("connectx-server: ", server, sizeof(server));
+    GetSettingsShort("connectx-share: ", share, sizeof(share));
+    GetSettingsShort("connectx-username: ", user, sizeof(user));
+    password[0] = '\0';
+    LoadConnectXPassword(password, sizeof(password));
+    const OmniPlugins::ConnectXError error =
+        OmniPlugins::ValidateConnectXConnection(server, share, user, password);
+    if (error != OmniPlugins::CXErrorNone)
+    {
+        SecureZeroMemory(password, sizeof(password));
+        ShowMessageUI("ConnectX", OmniPlugins::ConnectXErrorText(error), NULL);
+        return;
+    }
+    if (ConnectXConnectionState() == OmniPlugins::ConnectXConnecting)
+    {
+        SecureZeroMemory(password, sizeof(password));
+        ShowMessageUI("ConnectX", OmniPlugins::ConnectXErrorText(OmniPlugins::CXErrorBusy), NULL);
+        return;
+    }
+    // The password was validated here and is deliberately not passed on or
+    // kept: no verified native API can accept it yet.
+    SecureZeroMemory(password, sizeof(password));
+    ConnectXBeginConnect(server, share, user, testOnly);
+}
+
+static void ShowConnectXDetails()
+{
+    const char *message = ConnectXConnectionMessage();
+    if (!message || !*message)
+        message = "No ConnectX connection attempt yet.";
+    ShowMessageUI("ConnectX connection", message, NULL);
 }
 
 // All changes are local settings writes; never call a driver loader,
@@ -8139,6 +8358,15 @@ enum SettingsRow
     SETTINGS_ROW_PLUGIN_TOGGLE,
     SETTINGS_ROW_PLUGIN_DIAGNOSTIC,
     SETTINGS_ROW_PLUGIN_CONFIGURE,
+    SETTINGS_ROW_CONNECTX_SERVER,
+    SETTINGS_ROW_CONNECTX_SHARE,
+    SETTINGS_ROW_CONNECTX_USER,
+    SETTINGS_ROW_CONNECTX_PASSWORD,
+    SETTINGS_ROW_CONNECTX_CLEAR,
+    SETTINGS_ROW_CONNECTX_CONNECT,
+    SETTINGS_ROW_CONNECTX_TEST,
+    SETTINGS_ROW_CONNECTX_DISCONNECT,
+    SETTINGS_ROW_CONNECTX_DETAILS,
     SETTINGS_ROW_PLUGIN_INSTALL,
     SETTINGS_ROW_PLUGIN_REMOVE,
     SETTINGS_ROW_SOURCE_TOGGLE,
@@ -19496,6 +19724,64 @@ static void BuildSettingsPage(SettingsPage &page, const Library &lib, const char
                 row.status = connectStatus;
                 AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Folder", SETTINGS_ROW_PLUGIN_CONFIGURE,
                                    "Scan an existing ConX: mount; this does not install the driver.");
+
+                // Complete in-Omni connection section. Credentials are owned by
+                // Omni; Aurora and launch.ini are never read for these values.
+                AddSettingsRow(page, SETTINGS_VIEW_HEADING, "ConnectX connection");
+                static char serverStatus[96], shareStatus[96], userStatus[96], passwordStatus[32];
+                static char stateStatus[32], resultStatus[192];
+                char server[64], share[128], user[96];
+                GetSettingsShort("connectx-server: ", server, sizeof(server));
+                GetSettingsShort("connectx-share: ", share, sizeof(share));
+                GetSettingsShort("connectx-username: ", user, sizeof(user));
+                _snprintf(serverStatus, sizeof(serverStatus), "%s", server[0] ? server : "Not set");
+                _snprintf(shareStatus, sizeof(shareStatus), "%s", share[0] ? share : "Not set");
+                _snprintf(userStatus, sizeof(userStatus), "%s", user[0] ? user : "Not set");
+                _snprintf(passwordStatus, sizeof(passwordStatus), "%s",
+                          g_connectXHasPassword ? "Saved (hidden)" : "Not set");
+                serverStatus[sizeof(serverStatus) - 1] = '\0';
+                shareStatus[sizeof(shareStatus) - 1] = '\0';
+                userStatus[sizeof(userStatus) - 1] = '\0';
+                passwordStatus[sizeof(passwordStatus) - 1] = '\0';
+
+                SettingsRowView &serverRow = AddSettingsRow(page, SETTINGS_VIEW_LINE, "PC address");
+                serverRow.status = serverStatus;
+                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Edit", SETTINGS_ROW_CONNECTX_SERVER,
+                                   "Windows 11 PC IPv4 address or computer name.");
+                SettingsRowView &shareRow = AddSettingsRow(page, SETTINGS_VIEW_LINE, "Share name");
+                shareRow.status = shareStatus;
+                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Edit", SETTINGS_ROW_CONNECTX_SHARE,
+                                   "Shared folder name on the Windows PC.");
+                SettingsRowView &userRow = AddSettingsRow(page, SETTINGS_VIEW_LINE, "Username");
+                userRow.status = userStatus;
+                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Edit", SETTINGS_ROW_CONNECTX_USER,
+                                   "Windows account name for the share. Optional.");
+                SettingsRowView &passwordRow = AddSettingsRow(page, SETTINGS_VIEW_LINE, "Password");
+                passwordRow.status = passwordStatus;
+                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Edit", SETTINGS_ROW_CONNECTX_PASSWORD,
+                                   "Saved masked on the console; never shown or logged.");
+                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Clear", SETTINGS_ROW_CONNECTX_CLEAR,
+                                   "Remove the saved username and password. Server and share stay.");
+
+                const int connState = ConnectXConnectionState();
+                _snprintf(stateStatus, sizeof(stateStatus), "%s", OmniPlugins::ConnectXStateText(connState));
+                stateStatus[sizeof(stateStatus) - 1] = '\0';
+                const char *message = ConnectXConnectionMessage();
+                _snprintf(resultStatus, sizeof(resultStatus), "%s",
+                          (message && *message) ? message : "No connection attempt yet.");
+                resultStatus[sizeof(resultStatus) - 1] = '\0';
+                SettingsRowView &connRow = AddSettingsRow(page, SETTINGS_VIEW_LINE, "Connection");
+                connRow.status = stateStatus;
+                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Connect", SETTINGS_ROW_CONNECTX_CONNECT,
+                                   "Validate settings, check the PC on TCP 445 and mount ConX: when the native API allows it.");
+                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Test", SETTINGS_ROW_CONNECTX_TEST,
+                                   "Validate settings and test whether the PC answers on SMB port 445 and ConX: is readable.");
+                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Disconnect", SETTINGS_ROW_CONNECTX_DISCONNECT,
+                                   "Cancel a connection attempt and reset the connection state.");
+                SettingsRowView &resultRow = AddSettingsRow(page, SETTINGS_VIEW_LINE, "Last result");
+                resultRow.status = resultStatus;
+                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Details", SETTINGS_ROW_CONNECTX_DETAILS,
+                                   "Show the full ConnectX status or error message.");
             }
         }
         if (!anyInstalled)
@@ -19912,6 +20198,15 @@ static SettingsOutcome RunSettingsRow(SettingsRow row, int arg, Library &lib, ch
         if (ConfigureNetworkProvider(arg) && arg == OmniPlugins::PluginConnectX)
             outcome.rescanLibrary = true;
         break;
+    case SETTINGS_ROW_CONNECTX_SERVER: EditConnectXField(0); break;
+    case SETTINGS_ROW_CONNECTX_SHARE: EditConnectXField(1); break;
+    case SETTINGS_ROW_CONNECTX_USER: EditConnectXField(2); break;
+    case SETTINGS_ROW_CONNECTX_PASSWORD: EditConnectXField(3); break;
+    case SETTINGS_ROW_CONNECTX_CLEAR: ClearConnectXCredentials(); break;
+    case SETTINGS_ROW_CONNECTX_CONNECT: RunConnectXConnect(false); break;
+    case SETTINGS_ROW_CONNECTX_TEST: RunConnectXConnect(true); break;
+    case SETTINGS_ROW_CONNECTX_DISCONNECT: ConnectXDisconnect(); break;
+    case SETTINGS_ROW_CONNECTX_DETAILS: ShowConnectXDetails(); break;
     case SETTINGS_ROW_PLUGIN_DIAGNOSTIC: RunBuiltInPluginTest(arg); break;
     case SETTINGS_ROW_GAMES_FOLDER: ChangeGamesFolder(lib, gamesPath, gamesPathSize, outcome); break;
     case SETTINGS_ROW_ADDONS_DRIVE: ChangeAddOnsDrive(lib, gamesPath, outcome); break;
