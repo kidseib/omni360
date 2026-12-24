@@ -184,7 +184,7 @@ int main()
     assert(malformed.enabled[PluginNetIso] && malformed.enabled[PluginDiagnostics] &&
            malformed.enabled[PluginExample]);
     fakeSettings[0] = '\0';
-    fresh.enabled[PluginNetIso] = true;
+    assert(SetEnabled(fresh, PluginNetIso, "yes"));
     assert(SavePluginEnabled(PluginNetIso, fresh, FakeWrite));
     assert(strstr(fakeSettings, "plugin-netiso: yes") != 0);
     PluginState relaunched;

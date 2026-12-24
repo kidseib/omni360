@@ -4333,13 +4333,17 @@ static bool WritePluginSettingToFile(const char *key, const char *value)
 
 // Reloaded at startup and after every toggle, so the switches in settings.txt
 // are the only source of truth and survive a relaunch.
+static void ConnectXLibraryRoot(char *out, size_t size);
+
 static void ApplyPluginSettings()
 {
     OmniPlugins::LoadPluginSettings(g_pluginSettings, ReadPluginSettingFromFile);
     char host[64];
     GetSettingsShort("netiso-pc: ", host, sizeof(host));
     ConfigureNetIsoProbe(g_pluginSettings.enabled[OmniPlugins::PluginNetIso] ? host : "");
-    ConfigureLaunchPlugins(g_pluginSettings);
+    char root[MAX_TEXT_LENGTH];
+    ConnectXLibraryRoot(root, sizeof(root));
+    ConfigureLaunchPlugins(g_pluginSettings, root);
 }
 
 // The configured share is an already mounted ConnectX alias, not a UNC
@@ -4361,7 +4365,8 @@ static void ConnectXLibraryRoot(char *out, size_t size)
 static bool ConfigureNetworkProvider(int index)
 {
     const bool connectx = index == OmniPlugins::PluginConnectX;
-    if (!connectx && index != OmniPlugins::PluginNetIso)
+    if ((!connectx && index != OmniPlugins::PluginNetIso) ||
+        !g_pluginSettings.installed[index])
         return false;
 
     char current[MAX_TEXT_LENGTH] = "";
@@ -4407,19 +4412,27 @@ static bool ConfigureNetworkProvider(int index)
     return true;
 }
 
-static void ToggleBuiltInPlugin(int index)
+// All changes are local settings writes; never call a driver loader,
+// updater, downloader, or boot configuration writer from this catalog.
+static bool ChangeBuiltInPlugin(int index, OmniPlugins::PluginAction action)
 {
-    if (index < 0 || index >= OmniPlugins::BuiltinPluginCount) return;
+    if (!OmniPlugins::ValidPluginIndex(index)) return false;
     OmniPlugins::PluginState next = g_pluginSettings;
-    next.enabled[index] = !next.enabled[index];
-    if (OmniPlugins::SavePluginEnabled(index, next, WritePluginSettingToFile))
+    if (!OmniPlugins::ApplyPluginAction(next, index, action, WritePluginSettingToFile))
     {
-        ApplyPluginSettings();
-        if (g_pluginSettings.enabled[index] != next.enabled[index])
-            ShowMessageUI("Plugin setting not saved", "settings.txt did not keep the new value.", NULL);
+        ShowMessageUI("Plugin change not saved", "The requested change could not be written to settings.txt.", NULL);
+        return false;
     }
-    else
-        ShowMessageUI("Plugin setting not saved", "Could not write settings.txt.", NULL);
+    ApplyPluginSettings();
+    if (g_pluginSettings.installed[index] != next.installed[index] ||
+        g_pluginSettings.enabled[index] != next.enabled[index])
+    {
+        ShowMessageUI("Plugin change not saved", "settings.txt did not keep the new state.", NULL);
+        return false;
+    }
+    dprintf("[plugins] %s: %s\n", OmniPlugins::BuiltInPlugins()[index].id,
+        !next.installed[index] ? "not installed" : next.enabled[index] ? "enabled" : "installed, off");
+    return true;
 }
 
 static void RunBuiltInPluginTest(int index)
@@ -7480,10 +7493,16 @@ static int MergeNewGames(Library &lib, int from, int found)
     for (int i = from; i < from + found; ++i)
     {
         InstalledGame &game = lib.games[i];
-        if (!game.folder && IsPluginNetworkFolder(game.packagePath))
+        const OmniPlugins::Request gameRequest = { game.packagePath };
+        unsigned identity = OmniPlugins::NetworkNone;
+        if (OmniPlugins::NetworkIdentityForFolder(gameRequest, OmniPlugins::BuiltInPlugins(),
+                OmniPlugins::BuiltinPluginCount, &identity, NULL) &&
+            (!game.folder ||
+             (identity == OmniPlugins::NetworkNetIso && !g_pluginSettings.enabled[OmniPlugins::PluginNetIso]) ||
+             (identity == OmniPlugins::NetworkConnectX && !g_pluginSettings.enabled[OmniPlugins::PluginConnectX])))
         {
             FreeInstalledGames(&game, 1);
-            continue; // neither network provider supports content packages
+            continue; // no network packages, and disabled providers do not add tiles
         }
         bool gone = false;
         // Without a title ID, or a 360 executable without a media ID - homebrew,
@@ -7604,7 +7623,11 @@ static int ScanLibraryFolder(Library &lib, const char *path, int depth)
 {
     int added = 0;
     const double start = ImageTimerMs();
-    if (OmniPlugins::IsConnectXPath(path) && ConnectXProbeState() != 1)
+    if (OmniPlugins::IsConnectXPath(path) &&
+        (!g_pluginSettings.enabled[OmniPlugins::PluginConnectX] || ConnectXProbeState() != 1))
+        return 0;
+    const OmniPlugins::Request scanRequest = { path };
+    if (OmniPlugins::ClaimsNetIso(scanRequest) && !g_pluginSettings.enabled[OmniPlugins::PluginNetIso])
         return 0;
     int found = IsPluginNetworkFolder(path) ? 0 :
         EnumerateInstalledGames(path, lib.games + lib.count, MAX_INSTALLED_GAMES - lib.count, dprintf);
@@ -7768,6 +7791,7 @@ static bool DiscInstalledAnywhere(const char *gamesPath, unsigned long titleId, 
         return true;
     for (int i = 0; i < g_libraryFolders.count; ++i)
         if (!SameFolder(g_libraryFolders.paths[i], gamesPath) &&
+            !IsPluginNetworkFolder(g_libraryFolders.paths[i]) &&
             IsDiscInstalled(g_libraryFolders.paths[i], titleId, mediaId))
             return true;
     return false;
@@ -7901,7 +7925,9 @@ enum SettingsRow
     SETTINGS_ROW_POWER_ON,       // launch.ini's Default= set to Omni360, or back
     SETTINGS_ROW_PLUGIN_TOGGLE,
     SETTINGS_ROW_PLUGIN_DIAGNOSTIC,
-    SETTINGS_ROW_PLUGIN_CONFIGURE
+    SETTINGS_ROW_PLUGIN_CONFIGURE,
+    SETTINGS_ROW_PLUGIN_INSTALL,
+    SETTINGS_ROW_PLUGIN_REMOVE
 };
 
 // Rescans with the library folders now in settings.txt.
@@ -19127,17 +19153,34 @@ static void BuildSettingsPage(SettingsPage &page, const Library &lib, const char
 
     if (page.section == SETTINGS_SECTION_PLUGINS)
     {
-        AddSettingsRow(page, SETTINGS_VIEW_HEADING, "Source-level Plugin SDK v2");
+        AddSettingsRow(page, SETTINGS_VIEW_HEADING, "Bundled plugin catalog");
         const OmniPlugins::PluginDescriptor *plugins = OmniPlugins::BuiltInPlugins();
         for (int i = 0; i < OmniPlugins::BuiltinPluginCount; ++i)
         {
             const OmniPlugins::PluginDescriptor &p = plugins[i];
-            if (!OmniPlugins::ValidDescriptor(p)) continue;
+            if (!OmniPlugins::ValidPluginIndex(i)) continue;
             SettingsRowView &row = AddSettingsRow(page, SETTINGS_VIEW_LINE, p.name);
             page.args[page.count - 1] = i;
             row.help = p.description;
-            AddSettingsControl(page, SETTINGS_CONTROL_CHECK, NULL, SETTINGS_ROW_PLUGIN_TOGGLE, p.description);
-            page.rows[page.count - 1].controls[0].on = g_pluginSettings.enabled[i];
+            static char catalogStatus[OmniPlugins::BuiltinPluginCount][64];
+            _snprintf(catalogStatus[i], sizeof(catalogStatus[i]), "v%s / %s",
+                OmniPlugins::BundledPluginCatalog()[i].version,
+                !g_pluginSettings.installed[i] ? "Not installed" :
+                g_pluginSettings.enabled[i] ? "Enabled" : "Installed / off");
+            catalogStatus[i][sizeof(catalogStatus[i])-1] = '\0';
+            row.status = catalogStatus[i];
+            if (!g_pluginSettings.installed[i])
+            {
+                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Install", SETTINGS_ROW_PLUGIN_INSTALL,
+                    "Register this bundled plugin. It stays off until you enable it.");
+                continue;
+            }
+            AddSettingsControl(page, SETTINGS_CONTROL_BUTTON,
+                g_pluginSettings.enabled[i] ? "Disable" : "Enable", SETTINGS_ROW_PLUGIN_TOGGLE,
+                g_pluginSettings.enabled[i] ? "Turn this plugin off." : "Turn this installed plugin on.");
+            if (!g_pluginSettings.enabled[i])
+                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Remove", SETTINGS_ROW_PLUGIN_REMOVE,
+                    "Unregister this plugin. Your files, driver and settings are left alone.");
             if (g_pluginSettings.enabled[i] && p.diagnostic)
                 AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Run test", SETTINGS_ROW_PLUGIN_DIAGNOSTIC, p.description);
             if (g_pluginSettings.enabled[i] && i == OmniPlugins::PluginNetIso)
@@ -19547,9 +19590,18 @@ static SettingsOutcome RunSettingsRow(SettingsRow row, int arg, Library &lib, ch
 
     switch (row)
     {
+    case SETTINGS_ROW_PLUGIN_INSTALL:
+        ChangeBuiltInPlugin(arg, OmniPlugins::InstallPlugin);
+        break;
+    case SETTINGS_ROW_PLUGIN_REMOVE:
+        if (ChangeBuiltInPlugin(arg, OmniPlugins::UninstallPlugin) &&
+            (arg == OmniPlugins::PluginNetIso || arg == OmniPlugins::PluginConnectX))
+            outcome.rescanLibrary = true;
+        break;
     case SETTINGS_ROW_PLUGIN_TOGGLE:
-        ToggleBuiltInPlugin(arg);
-        if (arg == OmniPlugins::PluginNetIso || arg == OmniPlugins::PluginConnectX)
+        if (OmniPlugins::ValidPluginIndex(arg) &&
+            ChangeBuiltInPlugin(arg, g_pluginSettings.enabled[arg] ? OmniPlugins::DisablePlugin : OmniPlugins::EnablePlugin) &&
+            (arg == OmniPlugins::PluginNetIso || arg == OmniPlugins::PluginConnectX))
             outcome.rescanLibrary = true;
         break;
     case SETTINGS_ROW_PLUGIN_CONFIGURE:

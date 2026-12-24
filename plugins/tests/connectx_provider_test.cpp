@@ -57,5 +57,14 @@ int main() {
     char file[PathCapacity]; assert(!ChildFile(game.folder,"default.xex",file,sizeof(file)));
     assert(PrivateIPv4("192.168.1.10") && PrivateIPv4("10.7.0.1") && PrivateIPv4("172.31.0.1"));
     assert(!PrivateIPv4("172.32.0.1") && !PrivateIPv4("8.8.8.8") && !PrivateIPv4("10.01.0.1") && !PrivateIPv4("10.0.0.256") && !PrivateIPv4("10.0.0.1:4323"));
+    char directory[PathCapacity], pattern[PathCapacity];
+    assert(ConnectXProbePaths("ConX:",directory,pattern,sizeof(directory)));
+    assert(strcmp(directory,"ConX:\\")==0 && strcmp(pattern,"ConX:\\*")==0);
+    assert(ConnectXProbePaths("ConX:\\",directory,pattern,sizeof(directory)));
+    assert(strcmp(pattern,"ConX:\\*")==0);
+    assert(ConnectXProbePaths("ConX:\\Games",directory,pattern,sizeof(directory)));
+    assert(strcmp(directory,"ConX:\\Games")==0 && strcmp(pattern,"ConX:\\Games\\*")==0);
+    assert(!ConnectXProbePaths("ConX:\\..\\Games",directory,pattern,sizeof(directory)));
+    assert(!ConnectXProbePaths("ConX:\\Games",directory,pattern,5));
     puts("ConnectX and NetISO provider regression passed");
 }

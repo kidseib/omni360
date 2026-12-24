@@ -6,7 +6,7 @@ New build to test: preview release `v0.43.0-plugin-preview.2` — `Omni360.xex`,
 
 Release: <https://github.com/kidseib/omni360/releases/tag/v0.43.0-plugin-preview.2>. Not signed for in-app updates; install by hand in its own app folder and keep your working dashboard, `launch.ini` and softmod files.
 
-**This build is NOT TESTED on Xbox yet.** The test record below is for the earlier pass 7 build `v0.41.0-plugin-preview.1` (same plugin code).
+**Hardware report (Josh, 2026-12-24): PASS** — `v0.43.0-plugin-preview.2` starts on his Xbox 360 and the NetISO toggle works. Tile scan/launch, persistence, diagnostics and other checks below are still not confirmed.
 
 What to test first with the new build:
 1. Copy it to a new folder such as `Hdd1:\Apps\Omni360PluginPreview\Omni360.xex`. Launch it from a file manager; check that the dashboard starts and About shows `v0.43.0-plugin-preview.2`.
@@ -35,7 +35,7 @@ Not confirmed yet:
 - **NOT TESTED** — local game launch and return to dashboard.
 - **NOT TESTED** — local-copy preference over a network tile, Storage totals and removal exclusion, server-off behavior, PC bridge against the console, and everything else in the checklist below.
 
-This test covers the pass 7 build only: dashboard start and the Settings > Plugins toggle. Fork `master` now has upstream 0.43.0-beta plus the plugin work, and a new XEX was built from it as `v0.43.0-plugin-preview.2` (see "Current candidate" above). Test that build too. Keep your working dashboard and softmod files untouched.
+The earlier pass 7 test and Josh's new preview.2 report both confirm dashboard startup and the NetISO toggle. No game launch or driver compatibility is inferred. Keep your working dashboard and softmod files untouched.
 
 ## 0. PC check first (no Xbox needed)
 Double-click `TEST-OMNI-NETISO.cmd` (or `python OmniNetISO.py --self-test`). Expect a `PASS:` line about the loopback server, synthetic mount/read and stop. It uses no Xbox and changes nothing. If it fails, fix the PC before touching the console.
@@ -89,3 +89,36 @@ Host regression: from the repository root,
 ## ConnectX / NetISO follow-up (source only)
 
 See [CONNECTX-NETISO.md](CONNECTX-NETISO.md) for configuration and acceptance checks. The prior downloadable preview does not contain the new ConnectX adapter or NetISO fixes. Build the combined source with the authorized XDK and test it separately; no physical-console verification yet.
+
+## Bundled plugin installer — next candidate (source only)
+
+Build this branch with the authorized XDK before testing. Old preview.2 does
+not contain the installer, ConnectX changes or per-profile themes.
+
+1. Use a separate test dashboard folder. Back up settings.txt and launch.ini
+   privately; verify launch.ini, softmod and driver files don't change.
+2. With a fresh settings.txt, Settings > Plugins lists all four packages as
+   not installed. Install SDK diagnostics with no internet, confirm installed
+   but off; relaunch and confirm still off. Enable, Run test (PASS), relaunch
+   and confirm enabled. Disable, Remove, relaunch, reinstall; still off.
+3. Install NetISO and ConnectX independently. Enable one without enabling the
+   other. Test both together, disabling and removing independently. Check
+   that missing/uninstalled/disabled provider launches are blocked and local
+   game launch works. Test upgrading an existing preview.2 settings file:
+   explicitly enabled/disabled states are preserved.
+4. NetISO: configure private IPv4, check reachability, scan existing valid
+   manager tiles, launch owned game, test server-off/reconnect and return.
+   Check invalid tiles, missing cfg/default.xex, local-copy preference and
+   Storage exclusion. No changes to the existing console driver.
+5. ConnectX: enable with no mounted share, expect Not mounted / offline.
+   Disable/re-enable; no freeze or driver change. With an already compatible
+   read-only ConX: share, configure a real folder and scan; change to missing
+   folder (old probe must not give a false positive), change back, try launch,
+   disconnect/reconnect, then disable/remove. Actual SMB mount and game boot
+   are not yet verified, especially with the user's softmod.
+6. Remove and reinstall each plugin; existing config, game files and other
+   plugins must remain untouched. Report candidate commit/hash, console
+   model, exploit, test PASS/FAIL/NOT TESTED and logs with secrets redacted.
+
+The catalog is bundled with the dashboard. It does not fetch remote packages,
+load arbitrary native code, or install/modify external drivers.

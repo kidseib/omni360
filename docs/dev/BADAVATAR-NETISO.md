@@ -42,8 +42,7 @@ tested any build on a console and has not installed or configured NetISO.
 - Omni360 (the existing dashboard, this preview, or its NetISO provider) on any
   console. On 2026-12-24 the pass 7 preview (`v0.41.0-plugin-preview.1`) started
   on Josh's Xbox 360 and Settings > Plugins showed the "Network games (NetISO)"
-  toggle, which can be switched. The newer `v0.43.0-plugin-preview.2` build
-  has not been tested on Xbox yet. Nothing NetISO-specific has run on a console
+  toggle, which can be switched. The newer `v0.43.0-plugin-preview.2` build also starts on Josh's Xbox and its NetISO toggle works, but no network game launch has been confirmed. Nothing NetISO-specific has run on a console
   yet: tile scan, launch, driver, live disc reads and Guide return are NOT
   TESTED.
 - Live disc reads through the plugin on this setup, returning to the dashboard

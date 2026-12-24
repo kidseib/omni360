@@ -210,12 +210,12 @@ static void LaunchIndieGame(const InstalledGame &game)
 // Settings is the sole owner of persisted plugin switches. Only the
 // synchronous dashboard launch path reads this in-memory snapshot.
 static OmniPlugins::PluginState g_pluginState;
-static void ConfigureConnectXProbe(bool enabled);
+static void ConfigureConnectXProbe(bool enabled, const char *root);
 
-void ConfigureLaunchPlugins(const OmniPlugins::PluginState &state)
+void ConfigureLaunchPlugins(const OmniPlugins::PluginState &state, const char *connectXRoot)
 {
     g_pluginState = state;
-    ConfigureConnectXProbe(state.enabled[OmniPlugins::PluginConnectX]);
+    ConfigureConnectXProbe(state.enabled[OmniPlugins::PluginConnectX], connectXRoot);
 }
 
 // The NetISO PC server's private address, from settings.txt's "netiso-pc: ".
@@ -376,7 +376,10 @@ int NetIsoProbeState()
 static volatile LONG g_connectXEnabled = 0;
 static volatile LONG g_connectXState = -1;
 static volatile LONG g_connectXChecked = 0;
-static volatile LONG g_connectXGeneration = 0;
+static CRITICAL_SECTION g_connectXLock;
+static bool g_connectXLockReady = false;
+static unsigned long g_connectXGeneration = 0; // protected by g_connectXLock
+static char g_connectXRoot[OmniPlugins::PathCapacity] = "";
 static HANDLE g_connectXEvent = NULL;
 static HANDLE g_connectXThread = NULL;
 
@@ -384,44 +387,69 @@ static DWORD WINAPI ConnectXProbeWorker(LPVOID)
 {
     for (;;)
     {
-        if (InterlockedCompareExchange(&g_connectXEnabled, 0, 0) != 0)
+        char root[OmniPlugins::PathCapacity];
+        EnterCriticalSection(&g_connectXLock);
+        strcpy(root, g_connectXRoot);
+        const unsigned long generation = g_connectXGeneration;
+        LeaveCriticalSection(&g_connectXLock);
+        if (*root)
         {
-            const LONG generation = InterlockedCompareExchange(&g_connectXGeneration, 0, 0);
-            const DWORD attributes = GetFileAttributesA("ConX:\\");
-            bool mounted = attributes != (DWORD)-1 && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-            if (!mounted)
+            char directory[OmniPlugins::PathCapacity], pattern[OmniPlugins::PathCapacity];
+            bool mounted = false;
+            if (OmniPlugins::ConnectXProbePaths(root, directory, pattern, sizeof(directory)))
             {
-                WIN32_FIND_DATAA found;
-                HANDLE find = FindFirstFileA("ConX:\\*", &found);
-                if (find != INVALID_HANDLE_VALUE)
+                const DWORD attributes = GetFileAttributesA(directory);
+                mounted = attributes != (DWORD)-1 && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+                if (!mounted)
                 {
-                    FindClose(find);
-                    mounted = true;
+                    WIN32_FIND_DATAA found;
+                    HANDLE find = FindFirstFileA(pattern, &found);
+                    if (find != INVALID_HANDLE_VALUE)
+                    {
+                        FindClose(find);
+                        mounted = true;
+                    }
                 }
             }
-            if (generation == InterlockedCompareExchange(&g_connectXGeneration, 0, 0))
+            EnterCriticalSection(&g_connectXLock);
+            // A completed SMB request for an old root/disabled provider
+            // must not overwrite the new configuration's status.
+            if (generation == g_connectXGeneration)
             {
                 InterlockedExchange(&g_connectXChecked, (LONG)GetTickCount());
                 InterlockedExchange(&g_connectXState, mounted ? 1 : 0);
             }
+            LeaveCriticalSection(&g_connectXLock);
         }
         WaitForSingleObject(g_connectXEvent, 3000);
     }
     return 0;
 }
 
-static void ConfigureConnectXProbe(bool enabled)
+static void ConfigureConnectXProbe(bool enabled, const char *root)
 {
-    const LONG next = enabled ? 1 : 0;
-    if (InterlockedExchange(&g_connectXEnabled, next) != next)
+    if (!g_connectXLockReady)
     {
-        InterlockedIncrement(&g_connectXGeneration);
+        InitializeCriticalSection(&g_connectXLock);
+        g_connectXLockReady = true;
+    }
+    const char *next = enabled && OmniPlugins::IsConnectXScanRoot(root) &&
+        strlen(root) + 3 < sizeof(g_connectXRoot) ? root : "";
+    EnterCriticalSection(&g_connectXLock);
+    if (strcmp(g_connectXRoot, next) != 0)
+    {
+        strcpy(g_connectXRoot, next);
+        ++g_connectXGeneration;
         InterlockedExchange(&g_connectXState, -1);
     }
+    InterlockedExchange(&g_connectXEnabled, enabled ? 1 : 0);
+    LeaveCriticalSection(&g_connectXLock);
     if (enabled && g_connectXEvent == NULL)
         g_connectXEvent = CreateEvent(NULL, FALSE, FALSE, NULL);
     if (enabled && g_connectXThread == NULL && g_connectXEvent != NULL)
         g_connectXThread = CreateThread(NULL, 64 * 1024, ConnectXProbeWorker, NULL, 0, NULL);
+    if (enabled && g_connectXThread == NULL)
+        InterlockedExchange(&g_connectXState, 0);
     if (g_connectXEvent != NULL)
         SetEvent(g_connectXEvent);
 }

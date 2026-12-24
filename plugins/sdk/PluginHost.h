@@ -108,7 +108,7 @@ inline LaunchPlan ResolveManagedLaunch(const Request &request, const Services &s
     if (selected == count) return EmptyPlan();
     const PluginDescriptor &d = plugins[selected];
     if (!enabled[selected])
-        return WithNetworkIdentity(BlockedPlan(d.id, "Plugin disabled. Enable it in Settings > Plugins."), d);
+        return WithNetworkIdentity(BlockedPlan(d.id, "Plugin disabled. Install or enable it in Settings > Plugins."), d);
     if (d.networkIdentity != NetworkNone && services.networkReachable &&
         !services.networkReachable(d.networkIdentity))
         return WithNetworkIdentity(OfflinePlan(d.id,

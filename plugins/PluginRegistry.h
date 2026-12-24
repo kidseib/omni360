@@ -32,65 +32,135 @@ inline const PluginDescriptor *BuiltInPlugins()
     return descriptors;
 }
 
+// Portable catalog metadata. The id is stable across versions and is
+// matched against the in-process descriptor; no URL, path, or executable
+// supplied by a catalog has authority to add code.
+struct PluginPackage
+{
+    const char *id;
+    const char *version;
+    unsigned sdkVersion;
+};
+
+inline const PluginPackage *BundledPluginCatalog()
+{
+    static const PluginPackage packages[BuiltinPluginCount] = {
+        { "netiso", "1.0.0", PluginSdkVersion },
+        { "diagnostics", "1.0.0", PluginSdkVersion },
+        { "example", "1.0.0", PluginSdkVersion },
+        { "connectx", "1.0.0", PluginSdkVersion }
+    };
+    return packages;
+}
+
+// Bundled plugin catalog: installation registers a compiled provider locally.
+// No network fetch, external executable, or system driver is involved.
+// A single setting per plugin stores the entire lifecycle so installing or
+// removing cannot leave independent enabled/installed flags on disk.
+enum PluginAction { InstallPlugin, EnablePlugin, DisablePlugin, UninstallPlugin };
+
 struct PluginState
 {
+    bool installed[BuiltinPluginCount];
     bool enabled[BuiltinPluginCount];
     PluginState()
     {
-        const PluginDescriptor *d = BuiltInPlugins();
         for (int i = 0; i < BuiltinPluginCount; ++i)
-            enabled[i] = ValidDescriptor(d[i]) && d[i].enabledByDefault;
+            installed[i] = enabled[i] = false;
     }
 };
 
-inline bool SetEnabled(PluginState &state, int index, const char *value)
+inline bool ValidPluginIndex(int index)
 {
     if (index < 0 || index >= BuiltinPluginCount) return false;
     const PluginDescriptor &d = BuiltInPlugins()[index];
-    if (!ValidDescriptor(d)) return false;
-    state.enabled[index] = ReadEnabledSetting(d, value);
+    const PluginPackage &p = BundledPluginCatalog()[index];
+    return ValidDescriptor(d) && p.id && p.version && *p.version &&
+        p.sdkVersion == PluginSdkVersion && strcmp(p.id, d.id) == 0;
+}
+
+// Read legacy yes/on/1 as an explicitly enabled installation, and off as
+// an existing disabled installation. Missing, uninstalled, malformed or
+// unknown values are fail-closed. Fresh installations always start off.
+inline bool SetEnabled(PluginState &state, int index, const char *value)
+{
+    if (!ValidPluginIndex(index)) return false;
+    const bool on = value && (strcmp(value, "yes") == 0 ||
+        strcmp(value, "on") == 0 || strcmp(value, "1") == 0);
+    const bool off = value && strcmp(value, "off") == 0;
+    state.installed[index] = on || off;
+    state.enabled[index] = on;
     return true;
 }
 
-// Persistence callbacks so the host's settings.txt code and the tests use the
-// same read/write rules. LoadPluginSettings is called at startup and after a
-// toggle, so the enable state survives a relaunch.
 typedef bool (*ReadPluginSetting)(const char *key, char *out, size_t outSize);
 typedef bool (*WritePluginSetting)(const char *key, const char *value);
 
 inline void LoadPluginSettings(PluginState &state, ReadPluginSetting read)
 {
-    const PluginDescriptor *d = BuiltInPlugins();
+    state = PluginState();
     for (int i = 0; i < BuiltinPluginCount; ++i)
     {
-        // An invalid descriptor never reads settings or becomes enabled.
-        if (!ValidDescriptor(d[i]))
-        {
-            state.enabled[i] = false;
-            continue;
-        }
+        if (!ValidPluginIndex(i)) continue;
         char value[32];
         value[0] = '\0';
-        if (read) read(d[i].settingKey, value, sizeof(value));
-        value[sizeof(value) - 1] = '\0';
-        SetEnabled(state, i, value);
+        if (read && read(BuiltInPlugins()[i].settingKey, value, sizeof(value)))
+        {
+            value[sizeof(value) - 1] = '\0';
+            SetEnabled(state, i, value);
+        }
     }
 }
 
-// Saves the state's current switch for one plugin as "yes" or "off" (an
-// unknown existing value reads as disabled, so writing "off" is explicit).
+// Keep the legacy yes/off values for rollback to earlier previews. An
+// uninstalled provider writes "not-installed", which older previews also
+// interpret as disabled. Write just one key and commit in-memory only on
+// success.
 inline bool SavePluginEnabled(int index, const PluginState &state, WritePluginSetting write)
 {
-    if (index < 0 || index >= BuiltinPluginCount || !write) return false;
-    const PluginDescriptor &d = BuiltInPlugins()[index];
-    if (!ValidDescriptor(d)) return false;
-    return write(d.settingKey, state.enabled[index] ? "yes" : "off");
+    if (!ValidPluginIndex(index) || !state.installed[index] || !write) return false;
+    return write(BuiltInPlugins()[index].settingKey, state.enabled[index] ? "yes" : "off");
+}
+
+inline bool ApplyPluginAction(PluginState &state, int index, PluginAction action, WritePluginSetting write)
+{
+    if (!ValidPluginIndex(index) || !write) return false;
+    PluginState next = state;
+    switch (action)
+    {
+    case InstallPlugin:
+        if (next.installed[index]) return false;
+        next.installed[index] = true;
+        next.enabled[index] = false;
+        break;
+    case EnablePlugin:
+        if (!next.installed[index] || next.enabled[index]) return false;
+        next.enabled[index] = true;
+        break;
+    case DisablePlugin:
+        if (!next.installed[index] || !next.enabled[index]) return false;
+        next.enabled[index] = false;
+        break;
+    case UninstallPlugin:
+        if (!next.installed[index] || next.enabled[index]) return false;
+        next.installed[index] = false;
+        next.enabled[index] = false;
+        break;
+    default: return false;
+    }
+    const char *value = next.installed[index] ? (next.enabled[index] ? "yes" : "off") : "not-installed";
+    if (!write(BuiltInPlugins()[index].settingKey, value)) return false;
+    state = next;
+    return true;
 }
 
 inline LaunchPlan ResolveBuiltInLaunch(const Request &request, const Services &services,
                                      const PluginState &state)
 {
-    return ResolveManagedLaunch(request, services, BuiltInPlugins(), state.enabled, BuiltinPluginCount);
+    bool active[BuiltinPluginCount];
+    for (int i = 0; i < BuiltinPluginCount; ++i)
+        active[i] = state.installed[i] && state.enabled[i];
+    return ResolveManagedLaunch(request, services, BuiltInPlugins(), active, BuiltinPluginCount);
 }
 }
 #endif

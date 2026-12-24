@@ -188,6 +188,34 @@ inline bool IsConnectXScanRoot(const char *folder)
             (strlen(folder) == 6 && folder[5] == '\\'))));
 }
 
+// Build only validated read-only SMB directory and enumeration paths.
+// Root can be ConX: or ConX:\; no double separators or truncated paths.
+inline bool ConnectXProbePaths(const char *root, char *directory, char *pattern, size_t capacity)
+{
+    if (!directory || !pattern || !capacity)
+        return false;
+    directory[0] = pattern[0] = '\0';
+    if (!IsConnectXScanRoot(root))
+        return false;
+    const size_t n = strlen(root);
+    const bool separator = root[n - 1] == '\\';
+    const bool bare = n == 5;
+    if (n + (separator ? 2 : 3) > capacity)
+        return false;
+    memcpy(directory, root, n + 1);
+    if (bare)
+    {
+        directory[n] = '\\';
+        directory[n + 1] = '\0';
+    }
+    memcpy(pattern, root, n);
+    size_t at = n;
+    if (!separator) pattern[at++] = '\\';
+    pattern[at++] = '*';
+    pattern[at] = '\0';
+    return true;
+}
+
 inline bool ProviderChildFile(const char *folder, const char *leaf, char *out, size_t capacity,
                               unsigned identity)
 {

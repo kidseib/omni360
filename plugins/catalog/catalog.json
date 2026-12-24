@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "pluginSdkVersion": 2,
+  "delivery": "bundled",
+  "plugins": [
+    {
+      "id": "netiso",
+      "version": "1.0.0",
+      "name": "Network games (NetISO)",
+      "kind": "launch-provider",
+      "requires": [
+        "Existing NetISO console driver",
+        "NetISO Manager tiles",
+        "PC NetISO server"
+      ]
+    },
+    {
+      "id": "diagnostics",
+      "version": "1.0.0",
+      "name": "SDK diagnostics",
+      "kind": "diagnostic",
+      "requires": []
+    },
+    {
+      "id": "example",
+      "version": "1.0.0",
+      "name": "Example plugin (SDK sample)",
+      "kind": "launch-provider",
+      "requires": []
+    },
+    {
+      "id": "connectx",
+      "version": "1.0.0",
+      "name": "Network games (ConnectX)",
+      "kind": "launch-provider",
+      "requires": [
+        "Compatible existing ConnectX module",
+        "Mounted ConX: share"
+      ]
+    }
+  ]
+}

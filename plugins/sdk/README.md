@@ -6,9 +6,11 @@ A plugin defines a `PluginDescriptor` with version, sizeof, unique id, display
 strings, unique settings key (including `": "`), default enable state, optional
 paired claims/provider functions, optional synchronous diagnostic callback, and
 an explicit network identity. Register it in `../PluginRegistry.h` and add to
-`BuiltinPlugin`. Metadata drives Settings > Plugins. Plugins are default
-disabled; the `yes`/`off` switch persists in `settings.txt` and is reloaded at
-startup by `LoadPluginSettings`/`SavePluginEnabled`.
+`BuiltinPlugin`. Metadata drives Settings > Plugins. Plugins are initially available but not installed. Install registers the bundled
+provider (off); Enable is separate. The single lifecycle value in settings.txt
+is `not-installed`, `off` or `yes`, reloaded by `LoadPluginSettings` and written
+through `ApplyPluginAction`. Existing explicit yes/on/1 and off settings migrate
+without changing the user's choices. See [catalog v1](../catalog/README.md).
 
 ## Launch provider contract (v2)
 
@@ -44,7 +46,7 @@ folder adapter; `../diagnostics/DiagnosticsPlugin.h` for a read-only
 diagnostic. Do not load native binaries from untrusted manifests. Native code
 must be reviewed and rebuilt with the authorized Xbox 360 toolchain. The
 console UI is in `Omni360.xex` release `v0.43.0-plugin-preview.2`, built from
-fork `master` `6e7770e` on 2026-12-24; that build is NOT TESTED on Xbox yet. The
+fork `master` `6e7770e` on 2026-12-24; Josh confirms that build starts on Xbox and the NetISO toggle works. The
 earlier pass 7 build (`v0.41.0-plugin-preview.1`, commit `14b2b53`) started on
 Josh's Xbox 360 on 2026-12-24 and Settings > Plugins showed the "Network games
 (NetISO)" toggle, which can be switched on and off. The rest of the console
