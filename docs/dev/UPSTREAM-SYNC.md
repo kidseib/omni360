@@ -60,11 +60,35 @@ on `kidseib/omni360` releases (both the API URL and the releases page link).
 - `python tools/check_doc_links.py` passes (44 Markdown files).
 - `git diff --check` clean; leak scan for personal paths, emails and tokens
   clean.
-- XEX build: **not built**. ErrorPC has no Visual Studio 2010 and no Xbox 360
-  XDK; `tools/build_plugin_preview.ps1` stops with
+- XEX build: **not built on the sync PC**. ErrorPC has no Visual Studio 2010
+  and no Xbox 360 XDK; `tools/build_plugin_preview.ps1` stops with
   `ERROR: Missing Microsoft Visual Studio 2010 with Visual C++`. The 0.43
   upstream changes to `FileJobs.cpp` and `GameListUI.cpp` are Xbox/Windows
-  target code and were not compiled on PC.
+  target code and were not compiled on the sync PC. Josh built the merged
+  tree on the build PC; see the next section.
+
+## Build and release — 0.43.0-plugin-preview.2 (2026-12-24)
+
+Josh built `Omni360.xex` from `master` commit
+`6e7770e3439211bf7b58d92bdf53e8e86f720fe3` on the build PC
+(`DESKTOP-LVRBHCQ`) with Visual Studio 2010 Ultimate and Xbox 360 XDK
+2.0.21256.3. MSBuild exit 0, 0 warnings, 0 errors, no source changes.
+
+- Size: 21,843,968 bytes
+- SHA256: `D8F7482A0BE7F7703DEBF91A8DD9F41C70ECB9F23C7D06509579FEA69F146A2E`
+- `BUILD-INFO.txt` commit matches `6e7770e`; first 4 bytes `XEX2`; Title ID
+  `0xFFFF0360`.
+- Version string `0.43.0-plugin-preview.2` (from `src/settings.h`; the XEX is
+  compressed, so the string is not plain text inside it).
+- PC gates on the build PC: host tests pass, 14 bridge tests pass,
+  `--self-test` PASS, doc links pass (44 files).
+- Published as prerelease `v0.43.0-plugin-preview.2` at
+  <https://github.com/kidseib/omni360/releases/tag/v0.43.0-plugin-preview.2>
+  with `Omni360.xex` and `BUILD-INFO.txt`, tag on `6e7770e`. Not signed for
+  in-app updates. `v0.41.0-plugin-preview.1` is unchanged.
+- Xbox hardware: **NOT TESTED** for this build.
+
+The Xbox hardware test record below is for the pass 7 release only.
 
 ## Xbox hardware test record (2026-12-24)
 
@@ -85,12 +109,11 @@ bridge against the console, and the rest of `TEST-ON-XBOX.md`.
 
 ## Still to do
 
-1. Build `Omni360.xex` from `master` with `tools\build_plugin_preview.ps1` on
-   a PC with Visual Studio 2010 and the authorized Xbox 360 XDK (output folder
-   outside `C:`), record the commit and SHA256 in `BUILD-INFO.txt`, and publish
-   it as the new prerelease `v0.43.0-plugin-preview.2` with the XEX and
-   `BUILD-INFO.txt`. Do not replace `v0.41.0-plugin-preview.1`.
-2. On the console, run `TEST-ON-XBOX.md` on that build: NetISO tile scan and
+1. Done (2026-12-24): `Omni360.xex` was built from `master` `6e7770e` on the
+   build PC and published as prerelease `v0.43.0-plugin-preview.2` with
+   `Omni360.xex` and `BUILD-INFO.txt`. `v0.41.0-plugin-preview.1` is
+   unchanged. See "Build and release" above.
+2. On the console, run `TEST-ON-XBOX.md` on `v0.43.0-plugin-preview.2`: NetISO tile scan and
    launch, disabled-plugin block, offline tile and message, SDK diagnostics,
    Example plugin, toggle persistence, local game, server-off behavior, Storage
    exclusion and local-copy preference.

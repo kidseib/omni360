@@ -1,5 +1,21 @@
 # Manual Xbox test — Josh
 
+## Current candidate — 2026-12-24
+
+New build to test: preview release `v0.43.0-plugin-preview.2` — `Omni360.xex`, 21,843,968 bytes, SHA256 `D8F7482A0BE7F7703DEBF91A8DD9F41C70ECB9F23C7D06509579FEA69F146A2E`, built from commit `6e7770e3439211bf7b58d92bdf53e8e86f720fe3` (`master`, upstream 0.43.0-beta plus the plugin work) on 2026-12-24 with Visual Studio 2010 Ultimate and Xbox 360 XDK 2.0.21256.3. Version string: `0.43.0-plugin-preview.2`. `BUILD-INFO.txt` matches the commit.
+
+Release: <https://github.com/kidseib/omni360/releases/tag/v0.43.0-plugin-preview.2>. Not signed for in-app updates; install by hand in its own app folder and keep your working dashboard, `launch.ini` and softmod files.
+
+**This build is NOT TESTED on Xbox yet.** The test record below is for the earlier pass 7 build `v0.41.0-plugin-preview.1` (same plugin code).
+
+What to test first with the new build:
+1. Copy it to a new folder such as `Hdd1:\Apps\Omni360PluginPreview\Omni360.xex`. Launch it from a file manager; check that the dashboard starts and About shows `v0.43.0-plugin-preview.2`.
+2. Settings > Plugins: the three entries are off; switch Network games (NetISO) on and off. Enable SDK diagnostics, select Run test, expect PASS, then disable it and confirm Run test is gone.
+3. Toggle persistence: enable SDK diagnostics, exit and relaunch; it should still be on.
+4. A known-good local game starts and returns to the dashboard.
+5. Upstream 0.43 fixes: Home camera reset after suspend, and Files merge folders (copy a folder into a folder with the same name: new files go in, existing files stay).
+6. Only after that: NetISO tile scan and launch, driver setup, offline label, Storage exclusion and local-copy preference (section B below).
+
 ## Test record — 2026-12-24
 
 Console test of preview release `v0.41.0-plugin-preview.1`: `Omni360.xex`, 18,337,792 bytes, SHA256 `0d4a89838459f1ff74a95b7029d26a199a5b5ae704b0f34d33a1b126ad5f66f3`, built from commit `14b2b5394f0ace5296ee32e42252acc21610ec1f` on 2026-12-22.
@@ -19,7 +35,7 @@ Not confirmed yet:
 - **NOT TESTED** — local game launch and return to dashboard.
 - **NOT TESTED** — local-copy preference over a network tile, Storage totals and removal exclusion, server-off behavior, PC bridge against the console, and everything else in the checklist below.
 
-This test covers the pass 7 build only. It predates the upstream 0.42.0-beta and 0.43.0-beta merges. Fork `master` now has upstream 0.43.0-beta plus the plugin work (`CURRENT_VERSION` `0.43.0-plugin-preview.2`), but no XEX has been built from it yet (no Visual Studio 2010 or Xbox 360 XDK on the sync PC). Build a fresh candidate with `tools\build_plugin_preview.ps1` on a PC with VS2010 and the authorized XDK, then test that candidate too. Keep your working dashboard and softmod files untouched.
+This test covers the pass 7 build only: dashboard start and the Settings > Plugins toggle. Fork `master` now has upstream 0.43.0-beta plus the plugin work, and a new XEX was built from it as `v0.43.0-plugin-preview.2` (see "Current candidate" above). Test that build too. Keep your working dashboard and softmod files untouched.
 
 ## 0. PC check first (no Xbox needed)
 Double-click `TEST-OMNI-NETISO.cmd` (or `python OmniNetISO.py --self-test`). Expect a `PASS:` line about the loopback server, synthetic mount/read and stop. It uses no Xbox and changes nothing. If it fails, fix the PC before touching the console.

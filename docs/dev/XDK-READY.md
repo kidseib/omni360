@@ -77,10 +77,27 @@ with Visual Studio 2010 Ultimate (VC++ 2010) and Xbox 360 XDK 2.0.21256.3:
 - Published as preview release `v0.41.0-plugin-preview.1` (not signed for in-app
   updates): <https://github.com/kidseib/omni360/releases/tag/v0.41.0-plugin-preview.1>
 - Master merged upstream 0.42.0-beta and then 0.43.0-beta (see
-  `UPSTREAM-SYNC.md`). `CURRENT_VERSION` is now `0.43.0-plugin-preview.2`.
-  No XEX has been built from merged `master` yet (no VS2010/XDK on the sync
-  PC); the pass 7 XEX predates both merges. Build the next candidate from
-  `master` and publish it as a new release, without replacing the old one.
+  `UPSTREAM-SYNC.md`). A new XEX was then built from merged `master` commit
+  `6e7770e` as `0.43.0-plugin-preview.2`; see the next section.
+
+## 0.43.0-plugin-preview.2 build record
+
+Built on 2026-12-24 from fork `master` commit
+`6e7770e3439211bf7b58d92bdf53e8e86f720fe3` with Visual Studio 2010 Ultimate
+(VC++ 2010) and Xbox 360 XDK 2.0.21256.3 (MSBuild: 0 warnings, 0 errors;
+clean tree; no source changes):
+
+- `Omni360.xex` — 21,843,968 bytes, SHA256
+  `D8F7482A0BE7F7703DEBF91A8DD9F41C70ECB9F23C7D06509579FEA69F146A2E`
+- First 4 bytes `XEX2`; Title ID `0xFFFF0360`.
+- `BUILD-INFO.txt` commit matches `6e7770e`; version string
+  `0.43.0-plugin-preview.2`.
+- Xbox hardware: **NOT TESTED** for this build. The earlier pass 7 build
+  (`v0.41.0-plugin-preview.1`) is the only one tested on Xbox so far
+  (dashboard start and the Settings > Plugins toggle, 2026-12-24).
+- Published as prerelease `v0.43.0-plugin-preview.2` (not signed for in-app
+  updates): <https://github.com/kidseib/omni360/releases/tag/v0.43.0-plugin-preview.2>.
+  The previous release `v0.41.0-plugin-preview.1` is unchanged.
 
 ## After the build
 

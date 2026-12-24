@@ -170,10 +170,61 @@ changed; Josh installs the XEX by hand.
 - `CURRENT_VERSION` is `0.43.0-plugin-preview.2`.
 - The only conflict was `src/settings.h` (version line); all plugin work and
   docs are kept.
-- No new XEX was built: ErrorPC has no Visual Studio 2010 and no Xbox 360 XDK,
-  and `tools\build_plugin_preview.ps1` stops with
+- No new XEX was built on the sync PC: ErrorPC has no Visual Studio 2010 and
+  no Xbox 360 XDK, and `tools\build_plugin_preview.ps1` stops with
   `ERROR: Missing Microsoft Visual Studio 2010 with Visual C++`. The 0.43
   fixes (Home camera reset after suspend, Files merge folders) and the plugin
-  work are in `master` but have no XEX and no release yet.
+  work are in `master`. Josh then built the XEX on the build PC; see
+  section 11.
 - The hardware test above is for the pass 7 XEX only. The 0.43 build is
-  **NOT TESTED** on Xbox.
+  **NOT TESTED** on Xbox (section 11).
+
+## 11. New build from master — 0.43.0-plugin-preview.2 (2026-12-24)
+
+Josh built `Omni360.xex` from fork `master` commit
+`6e7770e3439211bf7b58d92bdf53e8e86f720fe3` on the build PC
+(`DESKTOP-LVRBHCQ`) with Visual Studio 2010 Ultimate (VC++ 2010) and Xbox 360
+XDK 2.0.21256.3. The merged source compiled clean on the first attempt:
+MSBuild exit 0, 0 Warning(s), 0 Error(s), no source changes, no deploy, no
+console contact. Version string: `0.43.0-plugin-preview.2` (from
+`src/settings.h`).
+
+Build result (`BUILD-INFO.txt` and the XEX agree with the commit above):
+
+- `Omni360.xex` — 21,843,968 bytes, SHA256
+  `D8F7482A0BE7F7703DEBF91A8DD9F41C70ECB9F23C7D06509579FEA69F146A2E`
+- First 4 bytes `XEX2`; Title ID `0xFFFF0360` (matches `XboxTLS2.vcxproj`).
+- `BUILD-INFO.txt` records commit `6e7770e...`, the same SHA256 and size,
+  XEX modified UTC 2026-12-24T08:49:15Z, build UTC 2026-12-24T08:49:16Z,
+  Title ID `0xFFFF0360`, and `Xbox hardware: NOT TESTED`. The XEX is
+  compressed, so the version string is not plain text inside the file; it
+  comes from `CURRENT_VERSION` in `src/settings.h` at `6e7770e`.
+- The XEX is larger than the pass 7 build (21.8 MB against 18.3 MB) because
+  the 0.42.0-beta and 0.43.0-beta syncs added code and data.
+
+Gates run on the build PC (logs under
+`C:\work\omni360-build\testlogs\plugin-preview2-*`):
+
+- C++ host tests with VS2010 `cl.exe`: `launch_provider_test` and
+  `plugin_host_test` pass ("Launch provider tests passed", "Plugin host and
+  diagnostic tests passed"), exit 0.
+- PC bridge tests with Python 3.12 and `NETISO_TEST_SOURCE` set: 14 tests,
+  OK, exit 0. `python OmniNetISO.py --self-test`: PASS, exit 0.
+- `python tools/check_doc_links.py`: all links in 44 Markdown files resolve.
+
+Release: published as prerelease `v0.43.0-plugin-preview.2` at
+<https://github.com/kidseib/omni360/releases/tag/v0.43.0-plugin-preview.2>
+with assets `Omni360.xex` and `BUILD-INFO.txt`, tag on `6e7770e`. It is not
+signed for in-app updates. The previous release `v0.41.0-plugin-preview.1`
+is unchanged.
+
+Hardware test: **NOT TESTED** for this build. No Xbox 360 has run
+`v0.43.0-plugin-preview.2` yet. The only Xbox test so far is section 9 on
+the pass 7 build (`v0.41.0-plugin-preview.1`): the dashboard started, and
+the Settings > Plugins "Network games (NetISO)" toggle switches on and off.
+That build has the same plugin code. NetISO tile scan and launch, NetISO
+driver setup, disabled-plugin block, offline check, SDK diagnostics result,
+Example plugin, toggle persistence, local game launch, Storage exclusion,
+local-copy preference, server-off behavior, PC bridge against the console,
+and the 0.43 fixes (Home camera reset after suspend, Files merge folders)
+are **NOT TESTED** on Xbox.
