@@ -40,7 +40,11 @@ tested any build on a console and has not installed or configured NetISO.
 - Loading the NetISO plugin in a DashLaunch plugin slot under XeUnshackle, and
   whether it coexists with other plugins on that setup.
 - Omni360 (the existing dashboard, this preview, or its NetISO provider) on any
-  console. No Xbox hardware test has been run for this project.
+  console. On 2026-12-24 the pass 7 preview (`v0.41.0-plugin-preview.1`) started
+  on Josh's Xbox 360 and Settings > Plugins showed the "Network games (NetISO)"
+  toggle, which can be switched. Nothing NetISO-specific has run on a console
+  yet: tile scan, launch, driver, live disc reads and Guide return are NOT
+  TESTED.
 - Live disc reads through the plugin on this setup, returning to the dashboard
   through the Guide button, and recovery after the PC server stops or the PC
   sleeps.
@@ -100,4 +104,5 @@ and the launcher shows its own "PC not reachable" message after launch.
   "just to check".
 
 This preview never installs drivers, edits `launch.ini`, writes NAND or changes
-DashLaunch settings. No hardware success is claimed.
+DashLaunch settings. No NetISO hardware success is claimed; only dashboard
+start and the Settings > Plugins toggle are confirmed on Xbox so far.

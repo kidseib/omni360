@@ -40,4 +40,7 @@ and the three-step add procedure; `../netiso/NetIsoLaunchProvider.h` for the
 launcher adapter; `../diagnostics/DiagnosticsPlugin.h` for a read-only
 diagnostic. Do not load native binaries from untrusted manifests. Native code
 must be reviewed and rebuilt with the authorized Xbox 360 toolchain. The
-console UI is source-only until Windows build and hardware test.
+console UI is built into the pass 7 `Omni360.xex` (`14b2b53`). On 2026-12-24 that
+XEX started on Josh's Xbox 360 and Settings > Plugins showed the "Network games
+(NetISO)" toggle, which can be switched on and off. The rest of the console
+test list is NOT TESTED.
