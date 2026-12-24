@@ -53,7 +53,15 @@ inline const PluginPackage *BundledPluginCatalog()
     return packages;
 }
 
-// Bundled plugin catalog: installation registers a compiled provider locally.
+// The compatible provider table is not an offline catalog. A future release
+// can explicitly allow selected local offers; this preview offers none.
+inline bool LocalPluginOffer(int index)
+{
+    (void)index;
+    return false;
+}
+
+// Installation registers a compiled provider locally.
 // No network fetch, external executable, or system driver is involved.
 // A single setting per plugin stores the entire lifecycle so installing or
 // removing cannot leave independent enabled/installed flags on disk.
@@ -129,6 +137,7 @@ inline bool ApplyPluginAction(PluginState &state, int index, PluginAction action
                               bool allowCommunity = false)
 {
     if (!ValidPluginIndex(index) || !write) return false;
+    if (action == InstallPlugin && !LocalPluginOffer(index)) return false;
     if (!allowCommunity && (action == InstallCommunityPlugin ||
         (action == EnablePlugin && state.community[index]))) return false;
     PluginState next = state;

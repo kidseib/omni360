@@ -30,6 +30,10 @@ inline bool NormalizeCommunitySource(const char *text, std::string &out)
     const std::string raw="https://raw.githubusercontent.com/";
     const std::string github="https://github.com/";
     std::string path=text;
+    // Short console-keyboard alias for the public community test catalog.
+    // Save the canonical raw URL; no redirects or generic backslashes.
+    if (path == "kidseib/o360p" || path == "kidseib\\o360p")
+        path = "kidseib/omni360-community-plugins";
     bool full=path.compare(0,raw.size(),raw)==0;
     if (full) path.erase(0,raw.size());
     else if (path.compare(0,github.size(),github)==0) path.erase(0,github.size());

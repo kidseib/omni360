@@ -90,15 +90,15 @@ Host regression: from the repository root,
 
 See [CONNECTX-NETISO.md](CONNECTX-NETISO.md) for configuration and acceptance checks. The prior downloadable preview does not contain the new ConnectX adapter or NetISO fixes. Build the combined source with the authorized XDK and test it separately; no physical-console verification yet.
 
-## Bundled plugin installer — next candidate (source only)
+## Source-only plugin installer — preview.4
 
 Build this branch with the authorized XDK before testing. Old preview.2 does
 not contain the installer, ConnectX changes or per-profile themes.
 
 1. Use a separate test dashboard folder. Back up settings.txt and launch.ini
    privately; verify launch.ini, softmod and driver files don't change.
-2. With a fresh settings.txt, Settings > Plugins lists all four packages as
-   not installed. Install SDK diagnostics with no internet, confirm installed
+2. With a fresh settings.txt, Settings > Plugins shows no installed plugins.
+   Enable community sources, add kidseib/o360p, wait for four offers. Install SDK diagnostics from source, confirm installed
    but off; relaunch and confirm still off. Enable, Run test (PASS), relaunch
    and confirm enabled. Disable, Remove, relaunch, reinstall; still off.
 3. Install NetISO and ConnectX independently. Enable one without enabling the
@@ -120,7 +120,7 @@ not contain the installer, ConnectX changes or per-profile themes.
    plugins must remain untouched. Report candidate commit/hash, console
    model, exploit, test PASS/FAIL/NOT TESTED and logs with secrets redacted.
 
-The catalog is bundled with the dashboard. It does not fetch remote packages,
+The catalog is fetched from GitHub; it registers compatible compiled providers. It does not fetch native packages,
 load arbitrary native code, or install/modify external drivers.
 
 
@@ -128,12 +128,12 @@ load arbitrary native code, or install/modify external drivers.
 
 Use the new branch XEX (not preview.2); a separate test folder is recommended.
 
-1. Fresh settings: official source shows Not configured and Allow community sources is off. Bundled plugins remain available. No source requests.
-2. Enable community sources, Add source 1, type **kidseib/omni360-community-plugins**. Wait for Ready, four compatible rows. Each row is explicitly unverified.
+1. Fresh settings: official source shows Not configured and Allow community sources is off. No local install offers or source requests.
+2. Enable community sources, Add source 1, type **kidseib/o360p** (preview.4 alias) or **kidseib/omni360-community-plugins**. Wait for Ready, four compatible rows. Each row is explicitly unverified.
 3. If one is already installed locally, disable and Remove it first. Select Install from source for SDK Diagnostics, check installed/off, then Enable and Run test. Repeat the workflow for the Example plugin. No manual plugin files needed.
 4. Install NetISO and ConnectX from the catalog; keep them off until their existing driver/server or mount is ready, then use previously documented checks.
 5. Restart: source URL and registrations persist; select Refresh to reload offers. Test invalid URL and missing/invalid catalog; no unintended installation. Add a second source or edit/remove a source while a fetch is running: stale offers must not show up. Installing the same ID from a second source must not overwrite it.
-6. Enable a community registration, then switch Allow community sources off. Offers disappear and community plugins turn off; bundled ones remain unchanged. Turn it on again and manually Refresh; previous community entries must stay off until explicitly enabled.
+6. Enable a community registration, then switch Allow community sources off. Offers disappear and community plugins turn off; previous legacy local registrations remain unchanged. Turn it on again and manually Refresh; previous community entries must stay off until explicitly enabled.
 7. Verify launch.ini, softmod files, drivers and owned game folders have not been changed. Report the exact XEX commit and any failure log with secrets redacted.
 
 Host tests parse the actual published catalog, reject malformed/oversized/unsafe inputs, check the opt-in and installation lifecycle, and run the earlier SDK tests. The console HTTPS worker and UI are NOT yet tested on hardware. Official verified catalog/signature integration and external native plugin downloads are not included.

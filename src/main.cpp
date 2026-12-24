@@ -19376,7 +19376,7 @@ static void BuildSettingsPage(SettingsPage &page, const Library &lib, const char
         AddSettingsRow(page, SETTINGS_VIEW_LINE, "Official verified source").status =
             *kOfficialPluginCatalog ? kOfficialPluginCatalog : "Not configured";
         SettingsRowView &community=AddSettingsRow(page, SETTINGS_VIEW_LINE,"Allow community sources");
-        community.help="Experimental: public unverified catalogs. Only known bundled providers can be installed.";
+        community.help="Experimental: public unverified catalogs. Only matching supported providers can be installed.";
         AddSettingsControl(page,SETTINGS_CONTROL_CHECK,NULL,SETTINGS_ROW_SOURCE_TOGGLE,community.help);
         community.controls[0].on=g_allowCommunityPlugins;
         EnsureCommunitySources();
@@ -19432,12 +19432,15 @@ static void BuildSettingsPage(SettingsPage &page, const Library &lib, const char
                 }
             }
         }
-        AddSettingsRow(page, SETTINGS_VIEW_HEADING, "Bundled plugin catalog");
+        AddSettingsRow(page, SETTINGS_VIEW_HEADING, "Installed plugins");
+        bool anyInstalled = false;
         const OmniPlugins::PluginDescriptor *plugins = OmniPlugins::BuiltInPlugins();
         for (int i = 0; i < OmniPlugins::BuiltinPluginCount; ++i)
         {
             const OmniPlugins::PluginDescriptor &p = plugins[i];
-            if (!OmniPlugins::ValidPluginIndex(i)) continue;
+            if (!OmniPlugins::ValidPluginIndex(i) ||
+                (!g_pluginSettings.installed[i] && !OmniPlugins::LocalPluginOffer(i))) continue;
+            anyInstalled = true;
             SettingsRowView &row = AddSettingsRow(page, SETTINGS_VIEW_LINE, p.name);
             page.args[page.count - 1] = i;
             row.help = p.description;
@@ -19451,7 +19454,7 @@ static void BuildSettingsPage(SettingsPage &page, const Library &lib, const char
             if (!g_pluginSettings.installed[i])
             {
                 AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Install", SETTINGS_ROW_PLUGIN_INSTALL,
-                    "Register this bundled plugin. It stays off until you enable it.");
+                    "Register this optional local plugin. It stays off until you enable it.");
                 continue;
             }
             if (!g_pluginSettings.community[i] || g_allowCommunityPlugins)
@@ -19495,6 +19498,9 @@ static void BuildSettingsPage(SettingsPage &page, const Library &lib, const char
                                    "Scan an existing ConX: mount; this does not install the driver.");
             }
         }
+        if (!anyInstalled)
+            AddSettingsRow(page, SETTINGS_VIEW_LINE, "No plugins installed").status =
+                "Add a community source to discover plugins.";
     }
 
     if (page.section == SETTINGS_SECTION_ABOUT)

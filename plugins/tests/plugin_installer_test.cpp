@@ -50,6 +50,8 @@ int main()
     for (int i=0;i<BuiltinPluginCount;++i)
     {
         assert(ValidPluginIndex(i));
+        assert(!LocalPluginOffer(i));
+        assert(!ApplyPluginAction(state,i,InstallPlugin,Write));
         assert(!state.installed[i] && !state.enabled[i]);
         for(int j=i+1;j<BuiltinPluginCount;++j)
         {
@@ -59,7 +61,7 @@ int main()
     }
     assert(!ApplyPluginAction(state,-1,InstallPlugin,Write));
     assert(!ApplyPluginAction(state,BuiltinPluginCount,InstallPlugin,Write));
-    assert(!ApplyPluginAction(state,PluginConnectX,EnablePlugin,Write));
+    assert(!ApplyPluginAction(state,PluginConnectX,EnablePlugin,Write,true));
     assert(!ApplyPluginAction(state,PluginConnectX,UninstallPlugin,Write));
     assert(!ApplyPluginAction(state,PluginConnectX,InstallPlugin,0));
     assert(writes==0);
@@ -67,23 +69,23 @@ int main()
     assert(ResolveBuiltInLaunch(con,services,state).action==BlockLaunch);
     assert(ResolveBuiltInLaunch(local,services,state).action==NotHandled);
     assert(fileReads==0 && probes==0);
-    fail=true; assert(!ApplyPluginAction(state,PluginConnectX,InstallPlugin,Write));
+    fail=true; assert(!ApplyPluginAction(state,PluginConnectX,InstallCommunityPlugin,Write,true));
     assert(!state.installed[PluginConnectX] && !state.enabled[PluginConnectX]);
-    fail=false; assert(ApplyPluginAction(state,PluginConnectX,InstallPlugin,Write));
+    fail=false; assert(ApplyPluginAction(state,PluginConnectX,InstallCommunityPlugin,Write,true));
     assert(state.installed[PluginConnectX] && !state.enabled[PluginConnectX]);
-    assert(strcmp(settings[PluginConnectX],"off")==0);
-    assert(!ApplyPluginAction(state,PluginConnectX,InstallPlugin,Write));
+    assert(strcmp(settings[PluginConnectX],"community-off")==0);
+    assert(!ApplyPluginAction(state,PluginConnectX,InstallCommunityPlugin,Write,true));
     PluginState reload; LoadPluginSettings(reload,Read);
     assert(reload.installed[PluginConnectX] && !reload.enabled[PluginConnectX]);
     assert(ResolveBuiltInLaunch(con,services,reload).action==BlockLaunch);
     assert(probes==0 && fileReads==0);
-    fail=true; assert(!ApplyPluginAction(reload,PluginConnectX,EnablePlugin,Write));
+    fail=true; assert(!ApplyPluginAction(reload,PluginConnectX,EnablePlugin,Write,true));
     fail=false; assert(!reload.enabled[PluginConnectX]);
-    assert(ApplyPluginAction(reload,PluginConnectX,EnablePlugin,Write));
+    assert(ApplyPluginAction(reload,PluginConnectX,EnablePlugin,Write,true));
     assert(ResolveBuiltInLaunch(con,services,reload).action==LaunchDefaultXex);
     assert(!ApplyPluginAction(reload,PluginConnectX,UninstallPlugin,Write));
-    assert(ApplyPluginAction(reload,PluginNetIso,InstallPlugin,Write));
-    assert(ApplyPluginAction(reload,PluginNetIso,EnablePlugin,Write));
+    assert(ApplyPluginAction(reload,PluginNetIso,InstallCommunityPlugin,Write,true));
+    assert(ApplyPluginAction(reload,PluginNetIso,EnablePlugin,Write,true));
     assert(ResolveBuiltInLaunch(net,services,reload).action==LaunchDefaultXex);
     PluginState again; LoadPluginSettings(again,Read);
     assert(again.enabled[PluginConnectX] && again.enabled[PluginNetIso]);
@@ -101,7 +103,7 @@ int main()
     int before=probes, beforeFiles=fileReads;
     assert(ResolveBuiltInLaunch(con,services,again).action==BlockLaunch);
     assert(probes==before && fileReads==beforeFiles);
-    assert(ApplyPluginAction(again,PluginConnectX,InstallPlugin,Write));
+    assert(ApplyPluginAction(again,PluginConnectX,InstallCommunityPlugin,Write,true));
     assert(!again.enabled[PluginConnectX]);
     for (int i=0;i<BuiltinPluginCount;++i)
     {
@@ -114,5 +116,5 @@ int main()
     // Even an inconsistent in-memory state cannot bypass the installation gate.
     again.enabled[PluginConnectX]=true;
     assert(ResolveBuiltInLaunch(con,services,again).action==BlockLaunch);
-    puts("Bundled plugin installer lifecycle passed");
+    puts("Source-only plugin installer lifecycle passed");
 }

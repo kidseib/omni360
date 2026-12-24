@@ -9,7 +9,7 @@ diagnostics/example are safe sample packages.
 
 ## What this branch implements
 
-- Versioned bundled catalog (JSON schema v1 and compiled SDK v2 packages).
+- Versioned community catalog (JSON schema v1 and compiled SDK v2 providers); no local install offers in preview.4.
 - Settings > Plugins per-package Install, Enable, Disable, Remove.
 - Install and reinstall are always disabled; explicit previous choices
   migrate. Single settings record per plugin avoids inconsistent state.
@@ -56,7 +56,6 @@ manifest-provided signing key just because its URL says GitHub.
 
 ## Acceptance
 
-Fresh dashboard has every package off, installer works offline for bundled
-packages, old explicit settings survive, all four package IDs independent,
+Fresh dashboard has no installed packages or local install offers; community discovery requires internet, old explicit settings survive, all four package IDs independent,
 install/disable/remove never modify boot files or drivers. Hardware tests in
 TEST-ON-XBOX.md. The community checkbox and GitHub-source discovery are implemented for bundled registrations; a verified publisher URL/signing key and external payload runtime remain future work.

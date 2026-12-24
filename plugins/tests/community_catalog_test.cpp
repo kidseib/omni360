@@ -26,6 +26,10 @@ int main(int argc,char **argv)
     std::string url;
     assert(NormalizeCommunitySource("kidseib/omni360-community-plugins",url));
     assert(url=="https://raw.githubusercontent.com/kidseib/omni360-community-plugins/main/catalog.json");
+    assert(NormalizeCommunitySource("kidseib/o360p",url));
+    assert(url=="https://raw.githubusercontent.com/kidseib/omni360-community-plugins/main/catalog.json");
+    assert(NormalizeCommunitySource("kidseib\\o360p",url));
+    assert(url=="https://raw.githubusercontent.com/kidseib/omni360-community-plugins/main/catalog.json");
     assert(NormalizeCommunitySource("https://github.com/a/b",url));
     assert(url=="https://raw.githubusercontent.com/a/b/main/catalog.json");
     assert(NormalizeCommunitySource("https://raw.githubusercontent.com/a/b/ref/dir/file.json",url));
