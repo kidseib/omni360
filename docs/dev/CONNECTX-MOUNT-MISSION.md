@@ -69,3 +69,21 @@ and its written interface or configuration contract: how server, share
 and credentials are passed, how `ConX:` is created and kept alive across
 a title launch, and confirmation that an ordinary title may load it
 without NAND, `launch.ini` or existing driver changes.
+
+### Additional material checked (pass 13, 2026-12-24)
+
+Two community FreeStyle Dash 2.2 / ConnectX archives were inspected.
+`connectxplugin.zip` holds a prebuilt 79,872-byte PowerPC `connectx.xex`
+(SHA-256 `7cace98c5a74891f78d2d6dd3b04d071c4d2c9f06dd6d8c796bfd9887a86f67b`,
+the published pre-patched copy). `connectxpatch.zip` holds
+`connectx_patch.xexp` and a `ReadMe.txt`. The ReadMe says the module is a
+FreeStyle Dash 2.2 plugin: patch a devkit `connectx.xex` v2.0.20353.0 with
+`xextool`, put it in the FSD plugins folder, enter share, username and
+password in the FSD plugin settings, and cold reboot before `ConX:`
+appears. The archives contain no source code, header, import library,
+prototype or documented configuration format, and no PC tool. They do not
+show how an ordinary dashboard title can pass server, share or credentials,
+or load the module without an FSD plugin loader, a reboot and console
+flash state. The XDK 2.0.21256.3 module from pass 12 is a different version
+from the v2.0.20353.0 base this patch targets. The missing evidence above
+is unchanged, so no mount UI or build was added.
