@@ -122,3 +122,18 @@ not contain the installer, ConnectX changes or per-profile themes.
 
 The catalog is bundled with the dashboard. It does not fetch remote packages,
 load arbitrary native code, or install/modify external drivers.
+
+
+## Community catalog preview — new source candidate
+
+Use the new branch XEX (not preview.2); a separate test folder is recommended.
+
+1. Fresh settings: official source shows Not configured and Allow community sources is off. Bundled plugins remain available. No source requests.
+2. Enable community sources, Add source 1, type **kidseib/omni360-community-plugins**. Wait for Ready, four compatible rows. Each row is explicitly unverified.
+3. If one is already installed locally, disable and Remove it first. Select Install from source for SDK Diagnostics, check installed/off, then Enable and Run test. Repeat the workflow for the Example plugin. No manual plugin files needed.
+4. Install NetISO and ConnectX from the catalog; keep them off until their existing driver/server or mount is ready, then use previously documented checks.
+5. Restart: source URL and registrations persist; select Refresh to reload offers. Test invalid URL and missing/invalid catalog; no unintended installation. Add a second source or edit/remove a source while a fetch is running: stale offers must not show up. Installing the same ID from a second source must not overwrite it.
+6. Enable a community registration, then switch Allow community sources off. Offers disappear and community plugins turn off; bundled ones remain unchanged. Turn it on again and manually Refresh; previous community entries must stay off until explicitly enabled.
+7. Verify launch.ini, softmod files, drivers and owned game folders have not been changed. Report the exact XEX commit and any failure log with secrets redacted.
+
+Host tests parse the actual published catalog, reject malformed/oversized/unsafe inputs, check the opt-in and installation lifecycle, and run the earlier SDK tests. The console HTTPS worker and UI are NOT yet tested on hardware. Official verified catalog/signature integration and external native plugin downloads are not included.

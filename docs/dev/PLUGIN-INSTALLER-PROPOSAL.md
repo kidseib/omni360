@@ -21,7 +21,11 @@ diagnostics/example are safe sample packages.
 - No third-party native XEX loading, remote download, launch.ini edits,
   driver changes, or boot changes.
 
-## Requested upstream direction (not implemented in this branch)
+## Community source preview (implemented)
+
+The community toggle and three source slots are implemented, using the existing HTTPS client and bounded JSON catalog parsing. The community test repository is `kidseib/omni360-community-plugins`. Catalog offers can register only matching trusted compiled providers; no source-supplied XEX, paths or downloads are used. The official verified URL is intentionally empty. Source-origin registrations are disabled when community sources are off; stale fetch results are discarded. See `plugins/catalog/README.md`.
+
+## Requested upstream direction (future verified repository and native/runtime functionality)
 
 Ask upstream whether they would host a dedicated verified catalog repository
 (e.g. Omni360-Plugins) under the official project account. Maintain one signed
@@ -55,5 +59,4 @@ manifest-provided signing key just because its URL says GitHub.
 Fresh dashboard has every package off, installer works offline for bundled
 packages, old explicit settings survive, all four package IDs independent,
 install/disable/remove never modify boot files or drivers. Hardware tests in
-TEST-ON-XBOX.md. The remote source checkbox is a proposal for a functional
-future source manager; it is deliberately not shown as a fake control.
+TEST-ON-XBOX.md. The community checkbox and GitHub-source discovery are implemented for bundled registrations; a verified publisher URL/signing key and external payload runtime remain future work.

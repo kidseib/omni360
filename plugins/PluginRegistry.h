@@ -57,16 +57,17 @@ inline const PluginPackage *BundledPluginCatalog()
 // No network fetch, external executable, or system driver is involved.
 // A single setting per plugin stores the entire lifecycle so installing or
 // removing cannot leave independent enabled/installed flags on disk.
-enum PluginAction { InstallPlugin, EnablePlugin, DisablePlugin, UninstallPlugin };
+enum PluginAction { InstallPlugin, EnablePlugin, DisablePlugin, UninstallPlugin, InstallCommunityPlugin };
 
 struct PluginState
 {
     bool installed[BuiltinPluginCount];
     bool enabled[BuiltinPluginCount];
+    bool community[BuiltinPluginCount];
     PluginState()
     {
         for (int i = 0; i < BuiltinPluginCount; ++i)
-            installed[i] = enabled[i] = false;
+            installed[i] = enabled[i] = community[i] = false;
     }
 };
 
@@ -86,8 +87,9 @@ inline bool SetEnabled(PluginState &state, int index, const char *value)
 {
     if (!ValidPluginIndex(index)) return false;
     const bool on = value && (strcmp(value, "yes") == 0 ||
-        strcmp(value, "on") == 0 || strcmp(value, "1") == 0);
-    const bool off = value && strcmp(value, "off") == 0;
+        strcmp(value, "on") == 0 || strcmp(value, "1") == 0 || strcmp(value, "community-on") == 0);
+    const bool off = value && (strcmp(value, "off") == 0 || strcmp(value, "community-off") == 0);
+    state.community[index] = value && (strcmp(value, "community-on") == 0 || strcmp(value, "community-off") == 0);
     state.installed[index] = on || off;
     state.enabled[index] = on;
     return true;
@@ -119,19 +121,25 @@ inline void LoadPluginSettings(PluginState &state, ReadPluginSetting read)
 inline bool SavePluginEnabled(int index, const PluginState &state, WritePluginSetting write)
 {
     if (!ValidPluginIndex(index) || !state.installed[index] || !write) return false;
-    return write(BuiltInPlugins()[index].settingKey, state.enabled[index] ? "yes" : "off");
+    return write(BuiltInPlugins()[index].settingKey, state.community[index] ?
+        (state.enabled[index] ? "community-on" : "community-off") : (state.enabled[index] ? "yes" : "off"));
 }
 
-inline bool ApplyPluginAction(PluginState &state, int index, PluginAction action, WritePluginSetting write)
+inline bool ApplyPluginAction(PluginState &state, int index, PluginAction action, WritePluginSetting write,
+                              bool allowCommunity = false)
 {
     if (!ValidPluginIndex(index) || !write) return false;
+    if (!allowCommunity && (action == InstallCommunityPlugin ||
+        (action == EnablePlugin && state.community[index]))) return false;
     PluginState next = state;
     switch (action)
     {
     case InstallPlugin:
+    case InstallCommunityPlugin:
         if (next.installed[index]) return false;
         next.installed[index] = true;
         next.enabled[index] = false;
+        next.community[index] = action == InstallCommunityPlugin;
         break;
     case EnablePlugin:
         if (!next.installed[index] || next.enabled[index]) return false;
@@ -145,13 +153,22 @@ inline bool ApplyPluginAction(PluginState &state, int index, PluginAction action
         if (!next.installed[index] || next.enabled[index]) return false;
         next.installed[index] = false;
         next.enabled[index] = false;
+        next.community[index] = false;
         break;
     default: return false;
     }
-    const char *value = next.installed[index] ? (next.enabled[index] ? "yes" : "off") : "not-installed";
+    const char *value = !next.installed[index] ? "not-installed" : next.community[index] ?
+        (next.enabled[index] ? "community-on" : "community-off") : (next.enabled[index] ? "yes" : "off");
     if (!write(BuiltInPlugins()[index].settingKey, value)) return false;
     state = next;
     return true;
+}
+
+inline void MaskCommunityPlugins(PluginState &state, bool allowed)
+{
+    if (!allowed)
+        for (int i=0; i<BuiltinPluginCount; ++i)
+            if (state.community[i]) state.enabled[i] = false;
 }
 
 inline LaunchPlan ResolveBuiltInLaunch(const Request &request, const Services &services,

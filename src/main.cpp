@@ -28,6 +28,7 @@ end-to-end on real hardware against a real 27-game library.
 #include "ScanProgress.h" // a library read's progress, issue #21
 #include "Launch.h"
 #include "../plugins/PluginRegistry.h"
+#include "../plugins/catalog/CommunityCatalog.h"
 #include "Trainers.h" // the cheat picker
 #include "LibraryCache.h"
 #include "Recents.h"
@@ -4319,6 +4320,7 @@ static bool SetSettingsValue(const char *key, const char *value)
 }
 
 static OmniPlugins::PluginState g_pluginSettings;
+static bool g_allowCommunityPlugins = false; // UI thread, persisted off by default
 
 static bool ReadPluginSettingFromFile(const char *key, char *out, size_t outSize)
 {
@@ -4338,6 +4340,10 @@ static void ConnectXLibraryRoot(char *out, size_t size);
 static void ApplyPluginSettings()
 {
     OmniPlugins::LoadPluginSettings(g_pluginSettings, ReadPluginSettingFromFile);
+    char allow[16];
+    GetSettingsShort("plugin-community-sources: ", allow, sizeof(allow));
+    g_allowCommunityPlugins = strcmp(allow, "yes") == 0;
+    OmniPlugins::MaskCommunityPlugins(g_pluginSettings,g_allowCommunityPlugins);
     char host[64];
     GetSettingsShort("netiso-pc: ", host, sizeof(host));
     ConfigureNetIsoProbe(g_pluginSettings.enabled[OmniPlugins::PluginNetIso] ? host : "");
@@ -4360,6 +4366,206 @@ static void ConnectXLibraryRoot(char *out, size_t size)
         out[size - 1] = '\0';
     }
     CanonicalDriveCase(out);
+}
+
+// Source discovery only. A public catalog can advertise recognized
+// bundled providers, never download code, write arbitrary paths, or mount
+// a drive. The official publisher has not configured a verified index.
+static const char *const kOfficialPluginCatalog = "";
+static const char *const kCommunitySourceKeys[OmniPlugins::CommunitySourceCount] = {
+    "plugin-source-1: ", "plugin-source-2: ", "plugin-source-3: "
+};
+enum CommunityFetchState { SOURCE_IDLE, SOURCE_FETCHING, SOURCE_READY, SOURCE_ERROR };
+struct CommunitySource
+{
+    char url[OmniPlugins::CommunityUrlCapacity];
+    OmniPlugins::CommunityOffers offers;
+    CommunityFetchState state;
+    unsigned long generation;
+    bool running;
+    CommunitySource() : state(SOURCE_IDLE), generation(0), running(false) { url[0] = '\0'; }
+};
+static CommunitySource g_communitySources[OmniPlugins::CommunitySourceCount];
+static CRITICAL_SECTION g_communityLock;
+static bool g_communityReady = false;
+static unsigned long g_communityRevision = 0;
+
+static void EnsureCommunitySources()
+{
+    if (g_communityReady) return;
+    InitializeCriticalSection(&g_communityLock);
+    for (int i=0;i<OmniPlugins::CommunitySourceCount;++i)
+    {
+        char url[OmniPlugins::CommunityUrlCapacity];
+        GetSettingsShort(kCommunitySourceKeys[i],url,sizeof(url));
+        std::string normalized;
+        if (OmniPlugins::NormalizeCommunitySource(url,normalized))
+            strcpy(g_communitySources[i].url,normalized.c_str());
+    }
+    g_communityReady=true;
+}
+static unsigned long CommunitySourcesRevision()
+{
+    EnsureCommunitySources();
+    EnterCriticalSection(&g_communityLock);
+    const unsigned long n=g_communityRevision;
+    LeaveCriticalSection(&g_communityLock);
+    return n;
+}
+static void InvalidateCommunityOffers()
+{
+    EnsureCommunitySources();
+    EnterCriticalSection(&g_communityLock);
+    for (int i=0;i<OmniPlugins::CommunitySourceCount;++i)
+    {
+        CommunitySource &src=g_communitySources[i];
+        ++src.generation;
+        src.offers=OmniPlugins::CommunityOffers();
+        src.state=SOURCE_IDLE;
+    }
+    ++g_communityRevision;
+    LeaveCriticalSection(&g_communityLock);
+}
+struct CommunityJob
+{
+    int slot;
+    unsigned long generation;
+    char url[OmniPlugins::CommunityUrlCapacity];
+};
+static DWORD WINAPI CommunityFetchWorker(LPVOID param)
+{
+    CommunityJob *job=(CommunityJob *)param;
+    char *body=new char[OmniPlugins::CommunityCatalogMax+1];
+    OmniPlugins::CommunityOffers offers;
+    unsigned long long size=OmniPlugins::CommunityCatalogMax;
+    bool ok=false;
+    if (body)
+    {
+        const int status=httpRequestHTTPS(job->url,HTTP_GET,NULL,"","",body,&size,false,NULL,0,dprintf);
+        // Do not follow redirects or accept partial responses.
+        ok=status==200 && size<=OmniPlugins::CommunityCatalogMax &&
+            OmniPlugins::ParseCommunityCatalog(body,(size_t)size,offers);
+        delete[] body;
+    }
+    EnterCriticalSection(&g_communityLock);
+    CommunitySource &src=g_communitySources[job->slot];
+    src.running=false;
+    if (src.generation==job->generation)
+    {
+        src.offers=ok ? offers : OmniPlugins::CommunityOffers();
+        src.state=ok ? SOURCE_READY : SOURCE_ERROR;
+    }
+    ++g_communityRevision;
+    LeaveCriticalSection(&g_communityLock);
+    delete job;
+    return 0;
+}
+
+static bool RefreshCommunitySource(int slot)
+{
+    EnsureCommunitySources();
+    if (!g_allowCommunityPlugins || slot<0 || slot>=OmniPlugins::CommunitySourceCount) return false;
+    EnterCriticalSection(&g_communityLock);
+    CommunitySource &src=g_communitySources[slot];
+    if (!src.url[0] || src.running)
+    {
+        LeaveCriticalSection(&g_communityLock);
+        return false;
+    }
+    CommunityJob *job=new CommunityJob;
+    if (!job) { LeaveCriticalSection(&g_communityLock); return false; }
+    job->slot=slot;
+    job->generation=++src.generation;
+    strcpy(job->url,src.url);
+    src.running=true;
+    src.state=SOURCE_FETCHING;
+    src.offers=OmniPlugins::CommunityOffers();
+    ++g_communityRevision;
+    LeaveCriticalSection(&g_communityLock);
+    HANDLE thread=CreateThread(NULL,256*1024,CommunityFetchWorker,job,0,NULL);
+    if (!thread)
+    {
+        EnterCriticalSection(&g_communityLock);
+        src.running=false;
+        src.state=SOURCE_ERROR;
+        ++g_communityRevision;
+        LeaveCriticalSection(&g_communityLock);
+        delete job;
+        return false;
+    }
+    CloseHandle(thread);
+    return true;
+}
+static bool SaveCommunitySource(int slot,const char *url)
+{
+    if (!g_allowCommunityPlugins || slot<0 || slot>=OmniPlugins::CommunitySourceCount) return false;
+    EnsureCommunitySources();
+    std::string normalized;
+    if (*url && !OmniPlugins::NormalizeCommunitySource(url,normalized)) return false;
+    if (!SetSettingsValue(kCommunitySourceKeys[slot],normalized.c_str())) return false;
+    EnterCriticalSection(&g_communityLock);
+    CommunitySource &src=g_communitySources[slot];
+    strcpy(src.url,normalized.c_str());
+    ++src.generation;
+    src.offers=OmniPlugins::CommunityOffers();
+    src.state=SOURCE_IDLE;
+    ++g_communityRevision;
+    LeaveCriticalSection(&g_communityLock);
+    return true;
+}
+static void EditCommunitySource(int slot)
+{
+    if (!g_allowCommunityPlugins || slot<0 || slot>=OmniPlugins::CommunitySourceCount) return;
+    EnsureCommunitySources();
+    char before[OmniPlugins::CommunityUrlCapacity];
+    EnterCriticalSection(&g_communityLock);
+    strcpy(before,g_communitySources[slot].url);
+    LeaveCriticalSection(&g_communityLock);
+    WCHAR wide[OmniPlugins::CommunityUrlCapacity];
+    NarrowToWide(before,wide,OmniPlugins::CommunityUrlCapacity);
+    std::string typed;
+    if (OpenKeyboardToString(XUSER_INDEX_ANY,&typed,L"Community plugin source",
+         L"GitHub owner/repository or raw HTTPS catalog.json URL",wide)!=ERROR_SUCCESS) return;
+    TrimInPlace(typed);
+    if (!SaveCommunitySource(slot,typed.c_str()))
+        ShowMessageUI("Source not saved","Use a public GitHub owner/repository or a raw HTTPS JSON URL.",NULL);
+    else if (!typed.empty() && !RefreshCommunitySource(slot))
+        ShowMessageUI("Source saved","A previous request may still be finishing. Select Refresh again.",NULL);
+}
+
+static bool ToggleCommunityPlugins()
+{
+    // Disable all source-installed adapters when either changing opt-in
+    // direction. Preserve receipts/configuration; no automatic re-enable.
+    OmniPlugins::PluginState raw;
+    OmniPlugins::LoadPluginSettings(raw,ReadPluginSettingFromFile);
+    const bool next=!g_allowCommunityPlugins;
+    BeginSettingsBatch();
+    bool ok=true;
+    for(int i=0;i<OmniPlugins::BuiltinPluginCount;++i)
+        if(raw.community[i] && raw.enabled[i])
+            ok=OmniPlugins::ApplyPluginAction(raw,i,OmniPlugins::DisablePlugin,WritePluginSettingToFile) && ok;
+    if(ok) ok=SetSettingsValue("plugin-community-sources: ",next ? "yes" : "off");
+    ok=EndSettingsBatch() && ok;
+    InvalidateCommunityOffers();
+    ApplyPluginSettings();
+    if (!ok || g_allowCommunityPlugins!=next)
+    {
+        ShowMessageUI("Source setting not saved","Could not save the source setting.",NULL);
+        return false;
+    }
+    return true;
+}
+static bool CommunityOfferHere(int slot,int index)
+{
+    if(!g_allowCommunityPlugins || slot<0 || slot>=OmniPlugins::CommunitySourceCount ||
+        !OmniPlugins::ValidPluginIndex(index)) return false;
+    EnsureCommunitySources();
+    EnterCriticalSection(&g_communityLock);
+    const CommunitySource &src=g_communitySources[slot];
+    const bool found=src.state==SOURCE_READY && src.url[0] && src.offers.match[index];
+    LeaveCriticalSection(&g_communityLock);
+    return found;
 }
 
 static bool ConfigureNetworkProvider(int index)
@@ -4417,15 +4623,22 @@ static bool ConfigureNetworkProvider(int index)
 static bool ChangeBuiltInPlugin(int index, OmniPlugins::PluginAction action)
 {
     if (!OmniPlugins::ValidPluginIndex(index)) return false;
+    if (!g_allowCommunityPlugins && (action==OmniPlugins::InstallCommunityPlugin ||
+        (action==OmniPlugins::EnablePlugin && g_pluginSettings.community[index])))
+    {
+        ShowMessageUI("Community sources are off","Enable community sources before enabling this registration.",NULL);
+        return false;
+    }
     OmniPlugins::PluginState next = g_pluginSettings;
-    if (!OmniPlugins::ApplyPluginAction(next, index, action, WritePluginSettingToFile))
+    if (!OmniPlugins::ApplyPluginAction(next, index, action, WritePluginSettingToFile, g_allowCommunityPlugins))
     {
         ShowMessageUI("Plugin change not saved", "The requested change could not be written to settings.txt.", NULL);
         return false;
     }
     ApplyPluginSettings();
     if (g_pluginSettings.installed[index] != next.installed[index] ||
-        g_pluginSettings.enabled[index] != next.enabled[index])
+        g_pluginSettings.enabled[index] != next.enabled[index] ||
+        g_pluginSettings.community[index] != next.community[index])
     {
         ShowMessageUI("Plugin change not saved", "settings.txt did not keep the new state.", NULL);
         return false;
@@ -7927,7 +8140,12 @@ enum SettingsRow
     SETTINGS_ROW_PLUGIN_DIAGNOSTIC,
     SETTINGS_ROW_PLUGIN_CONFIGURE,
     SETTINGS_ROW_PLUGIN_INSTALL,
-    SETTINGS_ROW_PLUGIN_REMOVE
+    SETTINGS_ROW_PLUGIN_REMOVE,
+    SETTINGS_ROW_SOURCE_TOGGLE,
+    SETTINGS_ROW_SOURCE_EDIT,
+    SETTINGS_ROW_SOURCE_REFRESH,
+    SETTINGS_ROW_SOURCE_REMOVE,
+    SETTINGS_ROW_SOURCE_INSTALL
 };
 
 // Rescans with the library folders now in settings.txt.
@@ -18122,6 +18340,7 @@ struct SettingsPage
     char updatesHelp[96];
     char cacheStatus[48];
     LONG cacheShown; // the g_cacheGeneration cacheStatus was made from
+    unsigned long sourceRevision;
 
     int section;  // a SettingsSection: which one the rows are
     int focusRow;
@@ -19153,6 +19372,66 @@ static void BuildSettingsPage(SettingsPage &page, const Library &lib, const char
 
     if (page.section == SETTINGS_SECTION_PLUGINS)
     {
+        AddSettingsRow(page, SETTINGS_VIEW_HEADING, "Plugin sources");
+        AddSettingsRow(page, SETTINGS_VIEW_LINE, "Official verified source").status =
+            *kOfficialPluginCatalog ? kOfficialPluginCatalog : "Not configured";
+        SettingsRowView &community=AddSettingsRow(page, SETTINGS_VIEW_LINE,"Allow community sources");
+        community.help="Experimental: public unverified catalogs. Only known bundled providers can be installed.";
+        AddSettingsControl(page,SETTINGS_CONTROL_CHECK,NULL,SETTINGS_ROW_SOURCE_TOGGLE,community.help);
+        community.controls[0].on=g_allowCommunityPlugins;
+        EnsureCommunitySources();
+        CommunitySource sources[OmniPlugins::CommunitySourceCount];
+        EnterCriticalSection(&g_communityLock);
+        for(int slot=0;slot<OmniPlugins::CommunitySourceCount;++slot)
+            sources[slot]=g_communitySources[slot];
+        page.sourceRevision=g_communityRevision;
+        LeaveCriticalSection(&g_communityLock);
+        if(g_allowCommunityPlugins)
+        {
+            static char sourceNames[OmniPlugins::CommunitySourceCount][32];
+            static char sourceStatus[OmniPlugins::CommunitySourceCount][OmniPlugins::CommunityUrlCapacity+64];
+            static char offerNames[OmniPlugins::CommunitySourceCount][OmniPlugins::BuiltinPluginCount][96];
+            for(int slot=0;slot<OmniPlugins::CommunitySourceCount;++slot)
+            {
+                const CommunitySource &src=sources[slot];
+                _snprintf(sourceNames[slot],sizeof(sourceNames[slot]),"Community source %d",slot+1);
+                SettingsRowView &row=AddSettingsRow(page,SETTINGS_VIEW_LINE,sourceNames[slot]);
+                page.args[page.count-1]=slot;
+                const char *state=src.running ? "Fetching" : src.state==SOURCE_READY ? "Ready" :
+                    src.state==SOURCE_ERROR ? "Failed / invalid catalog" : "Not fetched";
+                const char *shortUrl=src.url[0] ? src.url+strlen("https://raw.githubusercontent.com/") : "Not set";
+                if(src.state==SOURCE_READY && !src.running)
+                    _snprintf(sourceStatus[slot],sizeof(sourceStatus[slot]),"%.66s / %d compatible",
+                        shortUrl,src.offers.count);
+                else
+                    _snprintf(sourceStatus[slot],sizeof(sourceStatus[slot]),"%.66s / %s",shortUrl,state);
+                sourceStatus[slot][sizeof(sourceStatus[slot])-1]='\0';
+                row.status=sourceStatus[slot];
+                AddSettingsControl(page,SETTINGS_CONTROL_BUTTON,src.url[0] ? "Edit" : "Add",
+                    SETTINGS_ROW_SOURCE_EDIT,"Public GitHub repository or raw HTTPS catalog URL.");
+                if(src.url[0])
+                {
+                    if(!src.running) AddSettingsControl(page,SETTINGS_CONTROL_BUTTON,"Refresh",
+                        SETTINGS_ROW_SOURCE_REFRESH,"Fetch and validate the catalog.");
+                    AddSettingsControl(page,SETTINGS_CONTROL_BUTTON,"Remove",SETTINGS_ROW_SOURCE_REMOVE,
+                        "Forget this source and its offers; installed registrations remain.");
+                }
+                if(src.state!=SOURCE_READY) continue;
+                for(int i=0;i<OmniPlugins::BuiltinPluginCount;++i)
+                {
+                    if(!src.offers.match[i]) continue;
+                    _snprintf(offerNames[slot][i],sizeof(offerNames[slot][i]),"%s (Source %d)",
+                        OmniPlugins::BuiltInPlugins()[i].name,slot+1);
+                    SettingsRowView &offer=AddSettingsRow(page,SETTINGS_VIEW_LINE,offerNames[slot][i]);
+                    offer.help="Unverified catalog offer; installs only matching compiled code. No native files downloaded.";
+                    offer.status=g_pluginSettings.installed[i] ? "Already installed" : "Unverified / compatible";
+                    page.args[page.count-1]=slot*OmniPlugins::BuiltinPluginCount+i;
+                    if(!g_pluginSettings.installed[i])
+                        AddSettingsControl(page,SETTINGS_CONTROL_BUTTON,"Install from source",
+                            SETTINGS_ROW_SOURCE_INSTALL,offer.help);
+                }
+            }
+        }
         AddSettingsRow(page, SETTINGS_VIEW_HEADING, "Bundled plugin catalog");
         const OmniPlugins::PluginDescriptor *plugins = OmniPlugins::BuiltInPlugins();
         for (int i = 0; i < OmniPlugins::BuiltinPluginCount; ++i)
@@ -19175,12 +19454,15 @@ static void BuildSettingsPage(SettingsPage &page, const Library &lib, const char
                     "Register this bundled plugin. It stays off until you enable it.");
                 continue;
             }
-            AddSettingsControl(page, SETTINGS_CONTROL_BUTTON,
-                g_pluginSettings.enabled[i] ? "Disable" : "Enable", SETTINGS_ROW_PLUGIN_TOGGLE,
-                g_pluginSettings.enabled[i] ? "Turn this plugin off." : "Turn this installed plugin on.");
+            if (!g_pluginSettings.community[i] || g_allowCommunityPlugins)
+                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON,
+                    g_pluginSettings.enabled[i] ? "Disable" : "Enable", SETTINGS_ROW_PLUGIN_TOGGLE,
+                    g_pluginSettings.enabled[i] ? "Turn this plugin off." : "Turn this installed plugin on.");
             if (!g_pluginSettings.enabled[i])
                 AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Remove", SETTINGS_ROW_PLUGIN_REMOVE,
                     "Unregister this plugin. Your files, driver and settings are left alone.");
+            if(g_pluginSettings.community[i] && !g_pluginSettings.enabled[i])
+                row.status = g_allowCommunityPlugins ? "Community installed / off" : "Community sources off";
             if (g_pluginSettings.enabled[i] && p.diagnostic)
                 AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Run test", SETTINGS_ROW_PLUGIN_DIAGNOSTIC, p.description);
             if (g_pluginSettings.enabled[i] && i == OmniPlugins::PluginNetIso)
@@ -19325,6 +19607,8 @@ static bool SettingsHelperChanged(const SettingsPage &page)
     // The cache's size, once it's been measured.
     if (page.section == SETTINGS_SECTION_ASSETS)
         return page.cacheShown != g_cacheGeneration;
+    if (page.section == SETTINGS_SECTION_PLUGINS)
+        return page.sourceRevision != CommunitySourcesRevision();
     if (page.section != SETTINGS_SECTION_GENERAL)
         return false;
     char pcName[64];
@@ -19590,6 +19874,20 @@ static SettingsOutcome RunSettingsRow(SettingsRow row, int arg, Library &lib, ch
 
     switch (row)
     {
+    case SETTINGS_ROW_SOURCE_TOGGLE:
+        if(ToggleCommunityPlugins()) outcome.rescanLibrary=true;
+        break;
+    case SETTINGS_ROW_SOURCE_EDIT: EditCommunitySource(arg); break;
+    case SETTINGS_ROW_SOURCE_REFRESH:
+        RefreshCommunitySource(arg);
+        break;
+    case SETTINGS_ROW_SOURCE_REMOVE:
+        if(!SaveCommunitySource(arg,"")) ShowMessageUI("Not saved","Could not remove source.",NULL);
+        break;
+    case SETTINGS_ROW_SOURCE_INSTALL:
+        if(arg>=0 && CommunityOfferHere(arg/OmniPlugins::BuiltinPluginCount,arg%OmniPlugins::BuiltinPluginCount))
+            ChangeBuiltInPlugin(arg%OmniPlugins::BuiltinPluginCount,OmniPlugins::InstallCommunityPlugin);
+        break;
     case SETTINGS_ROW_PLUGIN_INSTALL:
         ChangeBuiltInPlugin(arg, OmniPlugins::InstallPlugin);
         break;

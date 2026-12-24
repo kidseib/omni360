@@ -54,3 +54,10 @@ test list is NOT TESTED.
 
 For the separate network setup and console acceptance checks, see
 [`docs/dev/CONNECTX-NETISO.md`](../../docs/dev/CONNECTX-NETISO.md).
+
+
+The community source preview supports user-added public raw GitHub catalogs.
+Only exact known provider IDs and bundled versions may be registered. See
+[community source setup](../catalog/README.md). The official source is unset;
+no executable package or driver is downloaded. Source-origin installations
+use community-off/community-on and are gated by the opt-in.
