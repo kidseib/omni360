@@ -22,3 +22,15 @@ If the declarations or supported mounting contract cannot be verified, report th
 ## Gates
 
 Run all six C++03 host tests and add tests for connection input validation, disabled/absent-module behavior, pending/stale worker results, credential handling and error reporting. Rebuild with actual XDK, only after verified native implementation; increment preview version, provide BUILD-INFO.txt. Real Xbox tests: no module, bad credentials, connection to private test share, scan and launch owned extracted game, disconnect/reconnect, local games still launch, no changes to launch.ini or existing drivers. User uses a softmod; module compatibility and title-transition behavior are unverified. Do not call a build hardware-tested until Josh confirms.
+
+## Windows build PC investigation (reported by Freebuff, 2026-12-24)
+
+Local commit `eba059a` was not pushed (403). The following findings were supplied by Josh from Freebuff's build session; this entry records them without claiming to reproduce the local commit or independently inspect the XDK binary.
+
+- The installed XDK contains the official `connectx.xex` and export ordinal 0x17, `SmbStartup`.
+- Freebuff reports that the routine starts the redirector and does not take server, share or username parameters; no matching header or documented mount/configuration interface was found locally. This is not a verified invocation contract.
+- No compatible patched community ConnectX module was found on the build PC. Freebuff reports that Aurora's implementation uses configuration files on console flash, which is outside the project's no-NAND-write requirement.
+- The missing information is the supported way to supply share connection parameters without flash changes and preserve the mount through title transitions. A legally available compatible module and a verified interface are required for the existing-driver integration route.
+- No new XEX was produced. Existing ConX scanning, NetISO, launch.ini and drivers remain unchanged. Keep the current adapter and fail closed; do not ship a placeholder Connect button or guess driver calls.
+
+If no safe supported interface exists, investigate a separately scoped open-source network filesystem/redirector approach or reuse a verified existing mounted share. A user-mode SMB browser alone cannot promise direct game execution after the dashboard exits. Treat any new driver or different game transport as a separate design and hardware validation effort.
