@@ -41,3 +41,30 @@ Read `docs/dev/BADAVATAR-NETISO.md` first. NetISO Manager documents RGH/JTAG sup
 6. Reopen preview and check a local game still works. Confirm a local copy of the same game is preferred over its network tile when both are in the library. No deletion or automatic edits of the wider library; network tiles must not count in Storage totals or its removal list.
 
 Send the agent or ChatGPT: candidate filename + hash/commit, console model and exact exploit version, PASS/FAIL/NOT TESTED for launch, tab, toggle persistence, diagnostics, example plugin, local game, tile scan, disabled block, offline tile/message, network game boot/gameplay, return, server-off behavior, Storage exclusion, local-copy preference. Photos/video and relevant logs help; redact FTP passwords and personal paths. If the native preview fails, we still have PC/SDK host-test evidence, not a hardware success.
+
+
+## Per-profile themes (new candidate; not yet run on hardware)
+
+- Back up the dashboard's settings.txt and Wallpapers directory; use a separate
+  test dashboard folder. Start signed out and note the existing default.
+- Sign in to profile A. Apply an installed theme with a distinctive color,
+  layout, and wallpaper. Change its accent in Personalize or Edit Home.
+- Sign out, sign in to profile B, and apply another theme with a different
+  wallpaper (or no wallpaper). Verify B does not get A's settings or image.
+- Switch back to A through the Guide without restarting Omni360. Verify
+  A's theme, accent, wallpaper, layout and fonts are restored; no B wallpaper
+  flashes or remains while the image loads.
+- Change B again, relaunch Omni360 under each account, and verify both persisted.
+  Test Ask who's playing and automatic sign-in, too.
+- Sign out of every account and verify the old console-wide look returns.
+- Sign in two profiles concurrently; verify the lowest signed-in controller
+  slot owns the dashboard; sign it out and check the other profile's look.
+- Change a shared setting (e.g. plugin toggle or game path) as A; verify
+  it remains shared under B. Try deleting an unavailable theme asset and
+  confirm the UI remains usable. Test a profile that changes its gamertag.
+- Check locally signed in vs Live for the same profile if applicable.
+- Inspect settings.txt for both profile-look snapshots, and separate files
+  under Wallpapers\\Profiles\\<XUID>. Do not post profile identifiers publicly.
+
+Host regression: from the repository root,
+`g++ -std=c++03 -Wall -Wextra -pedantic plugins/tests/profile_look_test.cpp -o profile-look-test && ./profile-look-test`.
