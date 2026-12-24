@@ -5,6 +5,8 @@ DESCRIPTION : Games kept as extracted disc folders. See FolderGames.h.
 */
 
 #include "FolderGames.h"
+#include "../plugins/netiso/NetIsoLaunchProvider.h"
+#include "../plugins/connectx/ConnectXLaunchProvider.h"
 #include "GodConvert.h" // GodReadExecutableFile
 #include "OutputConsole.h" // dprintf
 #include "ScanProgress.h" // a library read's progress, issue #21
@@ -311,30 +313,50 @@ void FolderGameTopFolder(const char *packagePath, char *out, size_t outSize)
 
 static void Visit(FolderScan &scan, const char *dir, int depth)
 {
-    if (scan.count >= scan.max)
+    if (scan.count >= scan.max || !dir || !*dir)
         return;
     scan.foldersSeen++;
-
-    // A game: its executable at the top. Its own folders aren't looked in -
-    // a game can have hundreds.
-    char exe[600];
-    _snprintf(exe, sizeof(exe), "%s\\default.xex", dir);
-    exe[sizeof(exe) - 1] = '\0';
-    if (IsFile(exe))
-    {
-        AddGame(scan, dir, exe);
+    const bool connectX = OmniPlugins::IsConnectXPath(dir);
+    const OmniPlugins::Request request = { dir };
+    const bool netIso = OmniPlugins::ClaimsNetIso(request);
+    if (connectX && !OmniPlugins::IsConnectXScanRoot(dir))
         return;
+    const bool netIsoRoot = netIso &&
+        (_stricmp(dir, "Hdd1:\\NetISO") == 0 || _stricmp(dir, "Hdd1:\\NetISO\\") == 0);
+    if (netIso && !netIsoRoot)
+    {
+        const OmniPlugins::Services services = { IsFile, NULL };
+        char exe[OmniPlugins::PathCapacity];
+        if (OmniPlugins::PrepareNetIso(request, services).action == OmniPlugins::LaunchDefaultXex &&
+            OmniPlugins::ChildFile(dir, "default.xex", exe, sizeof(exe)) && IsFile(exe))
+            AddGame(scan, dir, exe);
+        return; // never scan other files or nested directories of a launcher tile
     }
-    _snprintf(exe, sizeof(exe), "%s\\default.xbe", dir);
-    exe[sizeof(exe) - 1] = '\0';
-    if (IsFile(exe))
+    // Network shares contain extracted Xbox 360 games only.
+    char exe[600];
+    if (!netIsoRoot && (!connectX || OmniPlugins::IsConnectXGameFolder(dir)))
     {
-        AddGame(scan, dir, exe);
-        return;
+        _snprintf(exe, sizeof(exe), "%s\\default.xex", dir);
+        exe[sizeof(exe) - 1] = '\0';
+        if (IsFile(exe))
+        {
+            AddGame(scan, dir, exe);
+            return;
+        }
+        if (!connectX)
+        {
+            _snprintf(exe, sizeof(exe), "%s\\default.xbe", dir);
+            exe[sizeof(exe) - 1] = '\0';
+            if (IsFile(exe))
+            {
+                AddGame(scan, dir, exe);
+                return;
+            }
+        }
     }
 
     char pattern[600];
-    _snprintf(pattern, sizeof(pattern), "%s\\*", dir);
+    _snprintf(pattern, sizeof(pattern), dir[strlen(dir)-1] == '\\' ? "%s*" : "%s\\*", dir);
     pattern[sizeof(pattern) - 1] = '\0';
     WIN32_FIND_DATAA found;
     HANDLE h = FindFirstFileA(pattern, &found);
@@ -355,7 +377,8 @@ static void Visit(FolderScan &scan, const char *dir, int depth)
     {
         if (!(found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
         {
-            OtherXexNote(here, found);
+            if (!connectX && !netIso)
+                OtherXexNote(here, found);
             if (files++ == 0)
             {
                 _snprintf(firstFile, sizeof(firstFile), "%s", found.cFileName);
@@ -374,7 +397,9 @@ static void Visit(FolderScan &scan, const char *dir, int depth)
             continue;
 
         char sub[600];
-        _snprintf(sub, sizeof(sub), "%s\\%s", dir, name);
+        const int written = _snprintf(sub, sizeof(sub), dir[strlen(dir)-1] == '\\' ? "%s%s" : "%s\\%s", dir, name);
+        if (written < 0 || (size_t)written >= sizeof(sub))
+            continue;
         sub[sizeof(sub) - 1] = '\0';
         Visit(scan, sub, depth + 1);
     } while (scan.count < scan.max && FindNextFileA(h, &found));
@@ -385,7 +410,7 @@ static void Visit(FolderScan &scan, const char *dir, int depth)
     // big library (issue #20: 355 of them). Read as a Content folder is. At
     // the top they're the library folder's own Content tree, which the
     // package scan has read already.
-    if (titleFolders && depth > 0 && scan.count < scan.max)
+    if (!connectX && !netIso && titleFolders && depth > 0 && scan.count < scan.max)
     {
         g_nestedPrint = scan.print;
         int packages = EnumerateInstalledGames(dir, scan.out + scan.count, scan.max - scan.count,
@@ -419,7 +444,7 @@ static void Visit(FolderScan &scan, const char *dir, int depth)
     // No default.xex, but a .xex of its own name - or the only one there,
     // or the largest of several - and nothing found under it: a port,
     // SM64.xex beside its files (#124), or a dev build (#146).
-    if (scan.count == countBefore && scan.count < scan.max)
+    if (!connectX && !netIso && scan.count == countBefore && scan.count < scan.max)
     {
         const char *file = OtherXexPick(here, depth > 0);
         if (file != NULL)

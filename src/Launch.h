@@ -30,6 +30,9 @@ const char *PluginLaunchBlockReasonForPath(const char *file);
 // treated as online. Offline is computed from the provider's explicit network
 // identity and a short loopback connection test to port 4323.
 void ConfigureNetIsoProbe(const char *host);
+// Cached, non-blocking status: -1 unknown, 0 offline, 1 reachable.
+int NetIsoProbeState();
+int ConnectXProbeState();
 bool IsPluginNetworkGame(const InstalledGame &game);
 bool IsPluginNetworkFolder(const char *folder);
 const char *PluginNetworkName(const InstalledGame &game);

@@ -20,6 +20,7 @@ enum NetworkIdentity
 {
     NetworkNone = 0,
     NetworkNetIso,
+    NetworkConnectX,
     NetworkIdentityCount
 };
 
@@ -93,6 +94,37 @@ inline bool StartsWithNoCase(const char *s, const char *prefix)
     return true;
 }
 
+// Same permitted ranges as the PC bridge, typed in dashboard settings.
+inline bool PrivateIPv4(const char *host)
+{
+    if (!host || !*host)
+        return false;
+    unsigned octets[4];
+    for (int i = 0; i < 4; ++i)
+    {
+        unsigned value = 0, digits = 0;
+        const char *start = host;
+        while (*host >= '0' && *host <= '9')
+        {
+            if (++digits > 3)
+                return false;
+            value = value * 10 + (unsigned)(*host++ - '0');
+        }
+        if (!digits || value > 255 || (digits > 1 && *start == '0'))
+            return false;
+        octets[i] = value;
+        if (i < 3)
+        {
+            if (*host != '.')
+                return false;
+            ++host;
+        }
+    }
+    return *host == '\0' && (octets[0] == 10 ||
+        (octets[0] == 172 && octets[1] >= 16 && octets[1] <= 31) ||
+        (octets[0] == 192 && octets[1] == 168));
+}
+
 inline bool ValidNetworkIdentity(unsigned identity)
 {
     return identity < NetworkIdentityCount;
@@ -100,16 +132,17 @@ inline bool ValidNetworkIdentity(unsigned identity)
 
 // Only the console-owned local drives understood by Launch.cpp are allowed.
 // Reject traversal, empty components and shell/device/wildcard syntax.
-inline bool IsLocalFolder(const char *folder)
+inline bool IsConnectXPath(const char *path)
 {
-    if (!folder || strlen(folder) >= PathCapacity)
-        return false;
-    if (!StartsWithNoCase(folder, "Hdd1:\\") &&
-        !StartsWithNoCase(folder, "Usb0:\\") &&
-        !StartsWithNoCase(folder, "Usb1:\\") &&
-        !StartsWithNoCase(folder, "Usb2:\\"))
-        return false;
+    // Reserve the entire drive alias, including malformed paths, so a
+    // disabled provider cannot be bypassed through the normal launcher.
+    return StartsWithNoCase(path, "ConX:");
+}
 
+inline bool ValidFolderComponents(const char *folder)
+{
+    if (!folder || strlen(folder) < 7 || strlen(folder) >= PathCapacity)
+        return false;
     const char *component = folder + 6;
     if (!*component)
         return false;
@@ -134,12 +167,35 @@ inline bool IsLocalFolder(const char *folder)
     }
 }
 
-inline bool ChildFile(const char *folder, const char *leaf, char *out, size_t capacity)
+inline bool IsLocalFolder(const char *folder)
+{
+    return (StartsWithNoCase(folder, "Hdd1:\\") ||
+            StartsWithNoCase(folder, "Usb0:\\") ||
+            StartsWithNoCase(folder, "Usb1:\\") ||
+            StartsWithNoCase(folder, "Usb2:\\")) && ValidFolderComponents(folder);
+}
+
+inline bool IsConnectXGameFolder(const char *folder)
+{
+    return StartsWithNoCase(folder, "ConX:\\") && ValidFolderComponents(folder);
+}
+
+// A scan root may be the bare mount as well as a subfolder.
+inline bool IsConnectXScanRoot(const char *folder)
+{
+    return folder && (IsConnectXGameFolder(folder) ||
+        (IsConnectXPath(folder) && (strlen(folder) == 5 ||
+            (strlen(folder) == 6 && folder[5] == '\\'))));
+}
+
+inline bool ProviderChildFile(const char *folder, const char *leaf, char *out, size_t capacity,
+                              unsigned identity)
 {
     if (!out || !capacity)
         return false;
     out[0] = '\0';
-    if (!IsLocalFolder(folder) || !leaf || !*leaf ||
+    if (!(identity == NetworkConnectX ? IsConnectXGameFolder(folder) : IsLocalFolder(folder)) ||
+        !leaf || !*leaf ||
         strcmp(leaf, ".") == 0 || strcmp(leaf, "..") == 0)
         return false;
     for (const char *p = leaf; *p; ++p)
@@ -155,6 +211,11 @@ inline bool ChildFile(const char *folder, const char *leaf, char *out, size_t ca
     out[folderLen] = '\\';
     memcpy(out + folderLen + 1, leaf, leafLen + 1);
     return true;
+}
+
+inline bool ChildFile(const char *folder, const char *leaf, char *out, size_t capacity)
+{
+    return ProviderChildFile(folder, leaf, out, capacity, NetworkNone);
 }
 
 inline LaunchPlan ResolveLaunch(const Request &request, const Services &services,
@@ -189,11 +250,13 @@ inline LaunchPlan ResolveLaunch(const Request &request, const Services &services
         plan.offline = false;
     }
     if (plan.action == LaunchDefaultXex &&
-        (!ChildFile(request.folder, "default.xex", plan.executable, sizeof(plan.executable)) ||
+        (!ProviderChildFile(request.folder, "default.xex", plan.executable, sizeof(plan.executable),
+                            plan.networkIdentity) ||
          !services.isFile || !services.isFile(plan.executable)))
     {
         plan.action = BlockLaunch;
-        plan.reason = "local default.xex is missing or invalid";
+        plan.reason = plan.networkIdentity == NetworkConnectX ?
+            "ConnectX default.xex is missing or unreadable." : "local default.xex is missing or invalid";
         plan.executable[0] = '\0';
     }
     return plan;

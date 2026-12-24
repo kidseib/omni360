@@ -57,3 +57,8 @@ Read `docs/dev/BADAVATAR-NETISO.md` first. NetISO Manager documents RGH/JTAG sup
 6. Reopen preview and check a local game still works. Confirm a local copy of the same game is preferred over its network tile when both are in the library. No deletion or automatic edits of the wider library; network tiles must not count in Storage totals or its removal list.
 
 Send the agent or ChatGPT: candidate filename + hash/commit, console model and exact exploit version, PASS/FAIL/NOT TESTED for launch, tab, toggle persistence, diagnostics, example plugin, local game, tile scan, disabled block, offline tile/message, network game boot/gameplay, return, server-off behavior, Storage exclusion, local-copy preference. Photos/video and relevant logs help; redact FTP passwords and personal paths. If the native preview fails, we still have PC/SDK host-test evidence, not a hardware success.
+
+
+## ConnectX / NetISO follow-up (source only)
+
+See [CONNECTX-NETISO.md](CONNECTX-NETISO.md) for configuration and acceptance checks. The prior downloadable preview does not contain the new ConnectX adapter or NetISO fixes. Build the combined source with the authorized XDK and test it separately; no physical-console verification yet.

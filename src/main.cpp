@@ -314,7 +314,8 @@ static void CanonicalDriveCase(char *path)
     const int n = (int)(colon - path);
     for (int i = 0; i < n; ++i)
         path[i] = (char)((i == 0) ? toupper((unsigned char)path[i]) : tolower((unsigned char)path[i]));
-    if (n == 4 && (_strnicmp(path, "hdd", 3) == 0 || _strnicmp(path, "usb", 3) == 0) && path[3] == 'x')
+    if (n == 4 && (_strnicmp(path, "hdd", 3) == 0 || _strnicmp(path, "usb", 3) == 0 ||
+                   _strnicmp(path, "con", 3) == 0) && path[3] == 'x')
         path[3] = 'X';
 }
 
@@ -477,8 +478,11 @@ static void DriveOfPath(const char *path, char *out, size_t outSize)
 // two to different drives on purpose.
 static void GetContentBasePath(const char *gamesPath, char *outPath, size_t outPathSize)
 {
-    if (GetSettingsPath(CONTENT_PATH_KEY, CONTENT_BASE_PATH_DEFAULT, outPath, outPathSize))
+    if (GetSettingsPath(CONTENT_PATH_KEY, CONTENT_BASE_PATH_DEFAULT, outPath, outPathSize) &&
+        !IsPluginNetworkFolder(outPath))
         return;
+    _snprintf(outPath, outPathSize, "%s", CONTENT_BASE_PATH_DEFAULT);
+    outPath[outPathSize - 1] = '\0';
 
     char drive[16];
     DriveOfPath(gamesPath, drive, sizeof(drive));
@@ -496,7 +500,7 @@ static void GetContentBasePath(const char *gamesPath, char *outPath, size_t outP
 // own. It's looked in whether or not the library lists it (BuildLibraryFolders).
 static bool OgInstallFolder(const char *gamesPath, char *out, size_t outSize)
 {
-    if (GetSettingsPath(OG_INSTALL_KEY, gamesPath, out, outSize))
+    if (GetSettingsPath(OG_INSTALL_KEY, gamesPath, out, outSize) && !IsPluginNetworkFolder(out))
     {
         size_t len = strlen(out);
         while (len > 0 && (out[len - 1] == '\\' || out[len - 1] == ' '))
@@ -551,6 +555,11 @@ static void GetGamesPath(char *outPath, size_t outPathSize)
 {
     GetSettingsPath(GAMES_PATH_KEY, GAMES_PATH_DEFAULT, outPath, outPathSize);
     SplitScanDepth(outPath);
+    if (IsPluginNetworkFolder(outPath))
+    {
+        _snprintf(outPath, outPathSize, "%s", GAMES_PATH_DEFAULT);
+        outPath[outPathSize - 1] = '\0';
+    }
 }
 
 // More library folders: every "games-path:" line after the first. The first
@@ -4311,8 +4320,73 @@ static void ApplyPluginSettings()
     OmniPlugins::LoadPluginSettings(g_pluginSettings, ReadPluginSettingFromFile);
     char host[64];
     GetSettingsShort("netiso-pc: ", host, sizeof(host));
-    ConfigureNetIsoProbe(host);
+    ConfigureNetIsoProbe(g_pluginSettings.enabled[OmniPlugins::PluginNetIso] ? host : "");
     ConfigureLaunchPlugins(g_pluginSettings);
+}
+
+// The configured share is an already mounted ConnectX alias, not a UNC
+// path or a local installation destination. Default to the share's root.
+static void ConnectXLibraryRoot(char *out, size_t size)
+{
+    GetSettingsShort("connectx-library: ", out, size);
+    size_t n = strlen(out);
+    while (n > 5 && out[n - 1] == '\\')
+        out[--n] = '\0';
+    if (!OmniPlugins::IsConnectXScanRoot(out))
+    {
+        _snprintf(out, size, "ConX:");
+        out[size - 1] = '\0';
+    }
+    CanonicalDriveCase(out);
+}
+
+static bool ConfigureNetworkProvider(int index)
+{
+    const bool connectx = index == OmniPlugins::PluginConnectX;
+    if (!connectx && index != OmniPlugins::PluginNetIso)
+        return false;
+
+    char current[MAX_TEXT_LENGTH] = "";
+    if (connectx)
+        ConnectXLibraryRoot(current, sizeof(current));
+    else
+        GetSettingsShort("netiso-pc: ", current, sizeof(current));
+    WCHAR wide[MAX_TEXT_LENGTH];
+    NarrowToWide(current, wide, MAX_TEXT_LENGTH);
+    std::string typed;
+    if (OpenKeyboardToString(XUSER_INDEX_ANY, &typed,
+            connectx ? L"ConnectX game folder" : L"NetISO PC address",
+            connectx ? L"Mounted share: ConX: or ConX:\\Games" :
+                       L"Private IPv4 of the NetISO PC. Leave blank for no probe.",
+            wide) != ERROR_SUCCESS)
+        return false;
+    TrimInPlace(typed);
+    if (connectx)
+    {
+        for (size_t i = 0; i < typed.size(); ++i)
+            if (typed[i] == '/') typed[i] = '\\';
+        while (typed.size() > 5 && typed[typed.size() - 1] == '\\')
+            typed.erase(typed.size() - 1);
+        if (typed.empty()) typed = "ConX:";
+        if (typed.size() >= MAX_TEXT_LENGTH || !OmniPlugins::IsConnectXScanRoot(typed.c_str()))
+        {
+            ShowMessageUI("Invalid share path", "Use ConX: or a folder such as ConX:\\Games.", NULL);
+            return false;
+        }
+    }
+    else if (!typed.empty() && !OmniPlugins::PrivateIPv4(typed.c_str()))
+    {
+        ShowMessageUI("Invalid PC address", "Enter a private IPv4 address, e.g. 192.168.1.50.", NULL);
+        return false;
+    }
+
+    if (!SetSettingsValue(connectx ? "connectx-library: " : "netiso-pc: ", typed.c_str()))
+    {
+        ShowMessageUI("Not saved", "Could not write settings.txt.", NULL);
+        return false;
+    }
+    ApplyPluginSettings();
+    return true;
 }
 
 static void ToggleBuiltInPlugin(int index)
@@ -4366,7 +4440,7 @@ static bool NormaliseGamesPath(const std::string &typed, char *out, size_t outSi
 
     // Under 3 characters would also be ignored when settings.txt is next read
     // (see GetSettingsPath), so refusing it here keeps the two in agreement.
-    if (path.size() < 3 || path.size() >= outSize)
+    if (path.size() < 3 || path.size() >= outSize || OmniPlugins::IsConnectXPath(path.c_str()))
         return false;
 
     memcpy(out, path.c_str(), path.size() + 1);
@@ -4421,6 +4495,9 @@ static void ForgetFoldersSeen()
 
 static bool FolderExistsRecently(const char *path)
 {
+    // Avoid synchronous SMB I/O as Settings rebuilds each frame.
+    if (OmniPlugins::IsConnectXPath(path))
+        return ConnectXProbeState() == 1;
     const DWORD now = GetTickCount();
     for (int i = 0; i < FOLDER_SEEN_SLOTS; ++i)
     {
@@ -4696,14 +4773,15 @@ static Shelf &ShelfFor(FolderKind kind)
 // in Settings. Each once, with its scan depth. Built on the UI thread
 // (BuildLibraryFolders) and copied to whichever thread reads them.
 #define MAX_CONTENT_DRIVES 5
-#define MAX_LIBRARY_FOLDERS (2 + MAX_CONTENT_DRIVES + MAX_MORE_GAMES_PATHS)
+#define MAX_LIBRARY_FOLDERS (4 + MAX_CONTENT_DRIVES + MAX_MORE_GAMES_PATHS)
 
 enum LibraryFolderSource
 {
     LIBRARY_FOLDER_INSTALL, // where games install
     LIBRARY_FOLDER_CONTENT, // a drive's Content folder
     LIBRARY_FOLDER_ADDED,   // added in Settings
-    LIBRARY_FOLDER_OG       // where Original Xbox games install, set apart ("og-install:")
+    LIBRARY_FOLDER_OG,      // where Original Xbox games install, set apart ("og-install:")
+    LIBRARY_FOLDER_NETWORK  // managed in Settings > Plugins, never an install root
 };
 
 struct LibraryFolders
@@ -4865,6 +4943,8 @@ static void FindLibraryFolders(const Library &lib)
     for (int i = 0; i < g_libraryFolders.count; ++i)
     {
         const LibraryFolderSource source = g_libraryFolders.sources[i];
+        if (source == LIBRARY_FOLDER_NETWORK)
+            continue; // plugin-managed folders are edited in Plugins, not here
         AddFolderRow(g_libraryFolders.paths[i], FOLDER_GAMES, source != LIBRARY_FOLDER_ADDED,
                      source == LIBRARY_FOLDER_INSTALL, LibraryFolderFound(lib, g_libraryFolders.paths[i]),
                      g_libraryFolders.depths[i]);
@@ -7382,6 +7462,11 @@ static int MergeNewGames(Library &lib, int from, int found)
     for (int i = from; i < from + found; ++i)
     {
         InstalledGame &game = lib.games[i];
+        if (!game.folder && IsPluginNetworkFolder(game.packagePath))
+        {
+            FreeInstalledGames(&game, 1);
+            continue; // neither network provider supports content packages
+        }
         bool gone = false;
         // Without a title ID, or a 360 executable without a media ID - homebrew,
         // mostly - there's nothing to tell one from another by: each is its
@@ -7501,7 +7586,10 @@ static int ScanLibraryFolder(Library &lib, const char *path, int depth)
 {
     int added = 0;
     const double start = ImageTimerMs();
-    int found = EnumerateInstalledGames(path, lib.games + lib.count, MAX_INSTALLED_GAMES - lib.count, dprintf);
+    if (OmniPlugins::IsConnectXPath(path) && ConnectXProbeState() != 1)
+        return 0;
+    int found = IsPluginNetworkFolder(path) ? 0 :
+        EnumerateInstalledGames(path, lib.games + lib.count, MAX_INSTALLED_GAMES - lib.count, dprintf);
     found = NameIndieGames(lib.games + lib.count, found);
     if (found > 0)
         added += MergeNewGames(lib, lib.count, found);
@@ -7575,21 +7663,6 @@ static void ReadLibrary(Library &lib, const LibraryFolders &folders)
         game.displayName[sizeof(game.displayName) - 1] = '\0';
     }
 
-    // A network tile whose PC server does not answer shows it on its name, so
-    // it is clear before pressing A. Launch is also blocked with the same
-    // plain message; local games are left exactly as they are.
-    for (int i = 0; i < lib.count; ++i)
-    {
-        InstalledGame &game = lib.games[i];
-        const char *network = PluginNetworkName(game);
-        if (network == NULL || !PluginGameOffline(game))
-            continue;
-        const size_t len = strlen(game.displayName);
-        if (len + 1 < sizeof(game.displayName))
-            _snprintf(game.displayName + len, sizeof(game.displayName) - len, " (%s offline)", network);
-        game.displayName[sizeof(game.displayName) - 1] = '\0';
-    }
-
     // Sorted here rather than inside EnumerateInstalledGames - that
     // function's job is to walk the filesystem, and leaving presentation order
     // to the caller keeps it that way. Everything downstream (the installed
@@ -7650,7 +7723,19 @@ static void BuildLibraryFolders(const char *gamesPath)
     }
 
     for (int p = 0; p < g_moreGamesPathCount; ++p)
-        AddLibraryFolderPath(list, g_moreGamesPaths[p], g_libraryDepths[1 + p], LIBRARY_FOLDER_ADDED);
+        if (!OmniPlugins::IsConnectXPath(g_moreGamesPaths[p]))
+            AddLibraryFolderPath(list, g_moreGamesPaths[p], g_libraryDepths[1 + p], LIBRARY_FOLDER_ADDED);
+
+    // No need to manually add the provider's root after enabling the plugin.
+    // These paths are scan-only; network shares never become install targets.
+    if (g_pluginSettings.enabled[OmniPlugins::PluginNetIso])
+        AddLibraryFolderPath(list, "Hdd1:\\NetISO", 1, LIBRARY_FOLDER_NETWORK);
+    if (g_pluginSettings.enabled[OmniPlugins::PluginConnectX])
+    {
+        char root[MAX_TEXT_LENGTH];
+        ConnectXLibraryRoot(root, sizeof(root));
+        AddLibraryFolderPath(list, root, FOLDER_GAME_DEPTH, LIBRARY_FOLDER_NETWORK);
+    }
 }
 
 // The folders as one string - Library.cache keeps the one it was read with,
@@ -7797,7 +7882,8 @@ enum SettingsRow
     SETTINGS_ROW_RUN_SETUP,      // first setup, from the start
     SETTINGS_ROW_POWER_ON,       // launch.ini's Default= set to Omni360, or back
     SETTINGS_ROW_PLUGIN_TOGGLE,
-    SETTINGS_ROW_PLUGIN_DIAGNOSTIC
+    SETTINGS_ROW_PLUGIN_DIAGNOSTIC,
+    SETTINGS_ROW_PLUGIN_CONFIGURE
 };
 
 // Rescans with the library folders now in settings.txt.
@@ -8417,6 +8503,11 @@ static void ChangeKindInstallFolder(FolderKind kind, const char *gamesPath, Sett
         ShowMessageUI(Tr(STR_NOT_A_FOLDER_PATH), Tr(STR_INCLUDE_THE_DRIVE_LIKE_HDD1), typed.c_str());
         return;
     }
+    if (IsPluginNetworkFolder(newPath))
+    {
+        ShowMessageUI("Network folder", "Network games are scan-only. Configure them under Settings > Plugins.", NULL);
+        return;
+    }
     if (isSet && SameFolder(newPath, now))
         return; // where it is already
     if (!FolderExists(newPath))
@@ -8450,6 +8541,11 @@ static void ChangeOgInstallFolder(Library &lib, const char *gamesPath, SettingsO
     if (!NormaliseGamesPath(typed, newPath, sizeof(newPath)))
     {
         ShowMessageUI(Tr(STR_NOT_A_FOLDER_PATH), Tr(STR_INCLUDE_THE_DRIVE_LIKE_HDD1), typed.c_str());
+        return;
+    }
+    if (IsPluginNetworkFolder(newPath))
+    {
+        ShowMessageUI("Network folder", "Network games are scan-only. Configure them under Settings > Plugins.", NULL);
         return;
     }
     const bool withGames = SameFolder(newPath, gamesPath);
@@ -8542,6 +8638,11 @@ static void ChangeGamesFolder(Library &lib, char *gamesPath, size_t gamesPathSiz
                       typed.c_str());
         return;
     }
+    if (IsPluginNetworkFolder(newPath))
+    {
+        ShowMessageUI("Network folder", "Network games are scan-only. Configure them under Settings > Plugins.", NULL);
+        return;
+    }
 
     if (_stricmp(newPath, gamesPath) == 0)
         return; // unchanged - nothing to save or rescan
@@ -8568,7 +8669,7 @@ static void ChangeGamesFolder(Library &lib, char *gamesPath, size_t gamesPathSiz
 static bool SetGamesFolder(Library &lib, char *gamesPath, size_t gamesPathSize, const char *newPath,
                            SettingsOutcome &outcome)
 {
-    if (strlen(newPath) >= gamesPathSize)
+    if (strlen(newPath) >= gamesPathSize || IsPluginNetworkFolder(newPath))
         return false;
     // The games key's lines again: the new folder first, at the depth the
     // old one had; the old one kept as a folder you added, so the games in
@@ -18022,7 +18123,7 @@ static void FillStorageRequest(const Library &lib, const char *gamesPath, Storag
     // their title ID folder, or Storage counts them as Other (issue #94).
     for (int i = 0; i < lib.count && request.rootCount < STORAGE_MAX_ROOTS; ++i)
     {
-        if (lib.games[i].folder)
+        if (lib.games[i].folder || IsPluginNetworkFolder(lib.games[i].packagePath))
             continue;
         char root[512];
         _snprintf(root, sizeof(root), "%s", lib.games[i].packagePath);
@@ -18950,6 +19051,35 @@ static void BuildSettingsPage(SettingsPage &page, const Library &lib, const char
             page.rows[page.count - 1].controls[0].on = g_pluginSettings.enabled[i];
             if (g_pluginSettings.enabled[i] && p.diagnostic)
                 AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Run test", SETTINGS_ROW_PLUGIN_DIAGNOSTIC, p.description);
+            if (g_pluginSettings.enabled[i] && i == OmniPlugins::PluginNetIso)
+            {
+                static char netStatus[96];
+                char host[64];
+                GetSettingsShort("netiso-pc: ", host, sizeof(host));
+                const int state = NetIsoProbeState();
+                if (!OmniPlugins::PrivateIPv4(host))
+                    _snprintf(netStatus, sizeof(netStatus), "PC IP not set");
+                else
+                    _snprintf(netStatus, sizeof(netStatus), "%s: %s", host,
+                        state == 1 ? "Port reachable" : state == 0 ? "Offline" : "Checking");
+                netStatus[sizeof(netStatus) - 1] = '\0';
+                row.status = netStatus;
+                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "PC IP", SETTINGS_ROW_PLUGIN_CONFIGURE,
+                                   "Optional PC address for the NetISO reachability check.");
+            }
+            if (g_pluginSettings.enabled[i] && i == OmniPlugins::PluginConnectX)
+            {
+                static char connectStatus[MAX_TEXT_LENGTH + 32];
+                char root[MAX_TEXT_LENGTH];
+                ConnectXLibraryRoot(root, sizeof(root));
+                const int state = ConnectXProbeState();
+                _snprintf(connectStatus, sizeof(connectStatus), "%s: %s", root, state == 1 ? "Mounted" :
+                          state == 0 ? "Not mounted / offline" : "Checking");
+                connectStatus[sizeof(connectStatus) - 1] = '\0';
+                row.status = connectStatus;
+                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Folder", SETTINGS_ROW_PLUGIN_CONFIGURE,
+                                   "Scan an existing ConX: mount; this does not install the driver.");
+            }
         }
     }
 
@@ -19328,7 +19458,15 @@ static SettingsOutcome RunSettingsRow(SettingsRow row, int arg, Library &lib, ch
 
     switch (row)
     {
-    case SETTINGS_ROW_PLUGIN_TOGGLE: ToggleBuiltInPlugin(arg); break;
+    case SETTINGS_ROW_PLUGIN_TOGGLE:
+        ToggleBuiltInPlugin(arg);
+        if (arg == OmniPlugins::PluginNetIso || arg == OmniPlugins::PluginConnectX)
+            outcome.rescanLibrary = true;
+        break;
+    case SETTINGS_ROW_PLUGIN_CONFIGURE:
+        if (ConfigureNetworkProvider(arg) && arg == OmniPlugins::PluginConnectX)
+            outcome.rescanLibrary = true;
+        break;
     case SETTINGS_ROW_PLUGIN_DIAGNOSTIC: RunBuiltInPluginTest(arg); break;
     case SETTINGS_ROW_GAMES_FOLDER: ChangeGamesFolder(lib, gamesPath, gamesPathSize, outcome); break;
     case SETTINGS_ROW_ADDONS_DRIVE: ChangeAddOnsDrive(lib, gamesPath, outcome); break;
@@ -23878,7 +24016,7 @@ static bool PickGamesFolder(const char *name, const char *gamesPath, bool asFold
     for (int i = 0; i < g_libraryFolders.count && count < MAX_LIBRARY_FOLDERS; ++i)
     {
         const char *path = g_libraryFolders.paths[i];
-        if (IsDiscPath(path) || !FolderExistsRecently(path))
+        if (IsDiscPath(path) || IsPluginNetworkFolder(path) || !FolderExistsRecently(path))
             continue;
         char where[MAX_TEXT_LENGTH];
         if (asFolder)
@@ -36998,7 +37136,19 @@ int main()
         const int cached =
             LoadLibraryCache(folders, lib.games, MAX_INSTALLED_GAMES, lib.folderFound, g_libraryFolders.count);
         if (cached >= 0)
+        {
             memcpy(&lib.folders, &g_libraryFolders, sizeof(lib.folders));
+            // Older builds saved reachability in titles in Library.cache.
+            // Remove that transient suffix before it can become a game name.
+            const char *suffix = " (NetISO offline)";
+            for (int i = 0; i < cached; ++i)
+            {
+                char *name = lib.games[i].displayName;
+                const size_t len = strlen(name), end = strlen(suffix);
+                if (IsPluginNetworkGame(lib.games[i]) && len >= end && strcmp(name + len - end, suffix) == 0)
+                    name[len - end] = '\0';
+            }
+        }
         if (cached >= 0 && !AutoScanOn())
         {
             // Started from as it is; Settings' Scan now reads the drive.
@@ -37296,10 +37446,22 @@ int main()
     double lastParts[PART_COUNT];
     double lastStart = 0.0, lastEnd = 0.0;
     int lastPage = 0;
+    int lastConnectX = -1, lastNetIso = -1;
 
     for (;;)
     {
         const double partStart = ImageTimerMs();
+        const int connectX = ConnectXProbeState(), netIso = NetIsoProbeState();
+        if (connectX != lastConnectX || netIso != lastNetIso)
+        {
+            // Refresh status when a probe changes. A newly readable mount
+            // gets a background library scan, including after reconnecting.
+            if (connectX == 1 && lastConnectX != 1)
+                shell.rescanLibrary = true;
+            shell.stale = true;
+            lastConnectX = connectX;
+            lastNetIso = netIso;
+        }
 
         // Night mode paces itself at Sleep(100) deliberately, so every pass
         // of it is a slow frame by this threshold. A night of downloads

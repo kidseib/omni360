@@ -16,13 +16,15 @@ startup by `LoadPluginSettings`/`SavePluginEnabled`.
   disabled plugin still reserves its folders. `prepare` is not invoked while
   disabled and a disabled network provider is never probed.
 - `LaunchProvider` and `PluginDescriptor` both carry `networkIdentity`
-  (`NetworkNone`, `NetworkNetIso`) and must agree; a mismatch blocks with
+  (`NetworkNone`, `NetworkNetIso`, `NetworkConnectX`) and must agree; a mismatch blocks with
   "incompatible network-provider identity". Network descriptors also carry a
   static `networkName` (for example `"NetISO"`).
 - `Services.networkReachable` is optional. When a network provider is enabled
   and the callback returns false, the host returns `BlockLaunch` with
   `offline = true` and a plain offline message before any local file read. The
-  callback is NULL when unknown (treated as online).
+  callback may be NULL for hosts without a probe; the Xbox host requires a
+  readable ConX: mount for ConnectX and treats an unconfigured NetISO address
+  as unknown.
 - Block on conflicts or incompatible providers; fall through only when
   unclaimed. The host owns `default.xex` construction and launch; providers
   cannot supply executable paths.
@@ -37,7 +39,8 @@ startup by `LoadPluginSettings`/`SavePluginEnabled`.
 
 See `../example/ExamplePlugin.h` and `../example/README.md` for a minimal plugin
 and the three-step add procedure; `../netiso/NetIsoLaunchProvider.h` for the
-launcher adapter; `../diagnostics/DiagnosticsPlugin.h` for a read-only
+launcher adapter; `../connectx/ConnectXLaunchProvider.h` for the extracted
+folder adapter; `../diagnostics/DiagnosticsPlugin.h` for a read-only
 diagnostic. Do not load native binaries from untrusted manifests. Native code
 must be reviewed and rebuilt with the authorized Xbox 360 toolchain. The
 console UI is in `Omni360.xex` release `v0.43.0-plugin-preview.2`, built from
@@ -46,3 +49,6 @@ earlier pass 7 build (`v0.41.0-plugin-preview.1`, commit `14b2b53`) started on
 Josh's Xbox 360 on 2026-12-24 and Settings > Plugins showed the "Network games
 (NetISO)" toggle, which can be switched on and off. The rest of the console
 test list is NOT TESTED.
+
+For the separate network setup and console acceptance checks, see
+[`docs/dev/CONNECTX-NETISO.md`](../../docs/dev/CONNECTX-NETISO.md).
