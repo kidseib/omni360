@@ -2,11 +2,14 @@
 
 ## Pass 16 candidate — ConnectX connection UI (physical Xbox tests still required)
 
-Status: source built after pass 16. Native SMB mounting is BLOCKED (see
-`docs/dev/CONNECTX-MOUNT-MISSION.md`); Connect reports Error with the exact
-missing-API message. Do not expect `ConX:` to mount from this build yet.
-Build details (filename, size, SHA256, commit) are in the delivery message
-and `BUILD-INFO.txt`.
+Candidate this pass: `v0.43.0-plugin-preview.5` — `Omni360.xex`,
+21,876,736 bytes, SHA256
+`EFCD70722C2F6C8168B88415720F281B00D451CF8D425D466501B836CC5C8A8A`, built
+on 2026-12-24 with VS2010 + XDK 2.0.21256.3 from source commit `769a554`
+(`master`). `BUILD-INFO.txt` in the candidate folder matches that commit.
+Native SMB mounting is BLOCKED (see `docs/dev/CONNECTX-MOUNT-MISSION.md`);
+Connect reports Error with the exact missing-API message. Do not expect
+`ConX:` to mount from this build yet.
 
 PC/emulator tests already passed: seven C++03 host tests (including new
 `connectx_connection_test.cpp`), Python catalog contract test, NetISO PC
