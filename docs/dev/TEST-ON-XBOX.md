@@ -1,9 +1,12 @@
 ## Pass 20 — boot-safe host and `Hdd:` plugin path (no Omni code change; physical Xbox boot test required)
 
 Status: docs and host source only. No Omni source changed, so version string stays
-`0.44.0-plugin-preview.8` and the Omni XEX is unchanged (`Omni360.xex`, 22,466,560 bytes,
-SHA256 `C42D78C4B67A695A4B40A8B600D0834857695BFBB23B6CA05D9204DE01437913`, built from commit
-`9b65a95`).
+`0.44.0-plugin-preview.8`. The pass 20 candidate `Omni360.xex`, 22,466,560 bytes, SHA256
+`B46C727A5D71C657EA1BAFCB0C79D498B200921EDA6972200E53F350FA46C9B6`, was rebuilt from commit
+`9ebaab5` with VS2010 Ultimate + XDK 2.0.21256.3 (0 errors, 0 warnings; `BUILD-INFO.txt`
+matches that commit) to confirm no regression. The bytes differ from the pass 19 build
+(`C42D78C4...`, commit `9b65a95`) only because the XEX carry a build timestamp and commit
+id; the Omni source is the same. Final docs commit follows `9ebaab5` (docs only).
 
 What changed:
 - **Boot-safe host.** Josh's console black-screened at boot with the first host plugin line.
@@ -61,6 +64,8 @@ Do these in order. Make the recovery stick before you add the plugin line.
 ## Pass 19 candidate — OmniConnectXHost boot host client and ConnX: mount (physical Xbox tests still required)
 
 Status: source built after pass 19. Version string: `0.44.0-plugin-preview.8`.
+(Pass 20 rebuilt the same source; the kit now carries the pass 20 hash
+`B46C727A5D71C657EA1BAFCB0C79D498B200921EDA6972200E53F350FA46C9B6` from commit `9ebaab5`.)
 Candidate: `Omni360.xex`, 22,466,560 bytes, SHA256
 `C42D78C4B67A695A4B40A8B600D0834857695BFBB23B6CA05D9204DE01437913`, built
 on 2026-12-24 (UTC 2026-12-25) with VS2010 Ultimate + XDK 2.0.21256.3 from
