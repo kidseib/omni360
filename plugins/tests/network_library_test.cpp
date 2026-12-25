@@ -91,8 +91,16 @@ int main()
     assert(strcmp(normal, "ConX:\\games") == 0);
     assert(NormaliseNetworkLocation("ConX:\\", normal, sizeof(normal)));
     assert(strcmp(normal, "ConX:") == 0);
+    assert(NormaliseNetworkLocation("  connx:/Games/  ", normal, sizeof(normal)));
+    assert(strcmp(normal, "ConnX:\\Games") == 0);
+    assert(NormaliseNetworkLocation("ConnX:\\", normal, sizeof(normal)));
+    assert(strcmp(normal, "ConnX:") == 0);
+    char exe[600];
+    assert(NetworkGameExecutable("ConnX:\\Games\\GameA", exe, sizeof(exe)));
+    assert(strcmp(exe, "ConnX:\\Games\\GameA\\default.xex") == 0);
     assert(!NormaliseNetworkLocation("Hdd1:\\Games", normal, sizeof(normal)));
     assert(!NormaliseNetworkLocation("ConX:\\Games\\..\\Bad", normal, sizeof(normal)));
+    assert(!NormaliseNetworkLocation("ConnX:\\Games\\..\\Bad", normal, sizeof(normal)));
     assert(AddNetworkLocation(list, "conx:", 3));
     assert(AddNetworkLocation(list, "ConX:\\Games", 2));
     assert(!AddNetworkLocation(list, "ConX:\\Games", 3)); // duplicate
@@ -127,7 +135,7 @@ int main()
     // 2. Availability and plain-words detector.
     assert(EvaluateNetworkLocation("ConX:\\Games", false, false) == NetworkLocationNoHost);
     assert(strcmp(NetworkLocationReason(NetworkLocationNoHost),
-                  "no ConX: drive: a ConnectX host (Aurora/FSD plugin, or the Omni host once built) must be running") == 0);
+                  "no ConX: or ConnX: drive: OmniConnectXHost.xex (at boot) or a ConnectX host (Aurora/FSD plugin) must be running") == 0);
     assert(EvaluateNetworkLocation("ConX:\\Games", true, false) == NetworkLocationShareNotConnected);
     assert(strcmp(NetworkLocationReason(NetworkLocationShareNotConnected), "share not connected") == 0);
     assert(EvaluateNetworkLocation("ConX:\\Games", true, true) == NetworkLocationAvailable);

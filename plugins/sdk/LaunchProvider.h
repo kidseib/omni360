@@ -130,20 +130,35 @@ inline bool ValidNetworkIdentity(unsigned identity)
     return identity < NetworkIdentityCount;
 }
 
+// ConnectX mounts appear under two aliases: ConX: when Aurora/FSD or another
+// existing host mounted the share, and ConnX: when OmniConnectXHost.xex did.
+// Both are read-only network drives.
+inline size_t ConnectXDriveLength(const char *path)
+{
+    if (StartsWithNoCase(path, "ConX:"))
+        return 5;
+    if (StartsWithNoCase(path, "ConnX:"))
+        return 6;
+    return 0;
+}
+
 // Only the console-owned local drives understood by Launch.cpp are allowed.
 // Reject traversal, empty components and shell/device/wildcard syntax.
 inline bool IsConnectXPath(const char *path)
 {
     // Reserve the entire drive alias, including malformed paths, so a
     // disabled provider cannot be bypassed through the normal launcher.
-    return StartsWithNoCase(path, "ConX:");
+    return ConnectXDriveLength(path) != 0;
 }
 
 inline bool ValidFolderComponents(const char *folder)
 {
     if (!folder || strlen(folder) < 7 || strlen(folder) >= PathCapacity)
         return false;
-    const char *component = folder + 6;
+    const char *colon = strchr(folder, ':');
+    if (!colon || colon[1] != '\\' || colon == folder)
+        return false;
+    const char *component = colon + 2;
     if (!*component)
         return false;
     for (const char *p = component;; ++p)
@@ -177,19 +192,25 @@ inline bool IsLocalFolder(const char *folder)
 
 inline bool IsConnectXGameFolder(const char *folder)
 {
-    return StartsWithNoCase(folder, "ConX:\\") && ValidFolderComponents(folder);
+    const size_t drive = ConnectXDriveLength(folder);
+    return drive != 0 && folder[drive] == '\\' && ValidFolderComponents(folder);
 }
 
 // A scan root may be the bare mount as well as a subfolder.
 inline bool IsConnectXScanRoot(const char *folder)
 {
-    return folder && (IsConnectXGameFolder(folder) ||
-        (IsConnectXPath(folder) && (strlen(folder) == 5 ||
-            (strlen(folder) == 6 && folder[5] == '\\'))));
+    if (!folder)
+        return false;
+    const size_t drive = ConnectXDriveLength(folder);
+    if (!drive)
+        return false;
+    return IsConnectXGameFolder(folder) ||
+        strlen(folder) == drive || (strlen(folder) == drive + 1 && folder[drive] == '\\');
 }
 
 // Build only validated read-only SMB directory and enumeration paths.
-// Root can be ConX: or ConX:\; no double separators or truncated paths.
+// Root can be ConX:, ConX:\, ConnX: or ConnX:\; no double separators or
+// truncated paths.
 inline bool ConnectXProbePaths(const char *root, char *directory, char *pattern, size_t capacity)
 {
     if (!directory || !pattern || !capacity)
@@ -198,8 +219,9 @@ inline bool ConnectXProbePaths(const char *root, char *directory, char *pattern,
     if (!IsConnectXScanRoot(root))
         return false;
     const size_t n = strlen(root);
+    const size_t drive = ConnectXDriveLength(root);
     const bool separator = root[n - 1] == '\\';
-    const bool bare = n == 5;
+    const bool bare = n == drive;
     if (n + (separator ? 2 : 3) > capacity)
         return false;
     memcpy(directory, root, n + 1);

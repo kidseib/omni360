@@ -2,7 +2,7 @@
 // Omni360 fork: network library locations and extracted-game scanning.
 //
 // A network library location is an already mounted ConnectX path (ConX: or
-// ConX:\Games). This file has no dependency on the XDK beyond the same Win32
+// ConnX:, with or without a folder such as \Games). This file has no dependency on the XDK beyond the same Win32
 // file calls the dashboard uses, so the host tests can exercise the model and
 // scanner directly. Network locations are ordinary library locations: they
 // persist under their own settings key, scan extracted games, and feed the
@@ -50,12 +50,12 @@ struct NetworkLocations
     NetworkLocations() : count(0) { memset(items, 0, sizeof(items)); }
 };
 
-// Upper-case the ConX: alias, use backslashes, and drop trailing separators.
-// The bare drive normalises to "ConX:" (no backslash). False for anything
-// that is not a valid ConX: scan root.
+// Canonicalise the ConX: or ConnX: alias, use backslashes, and drop trailing
+// separators. The bare drive normalises to "ConX:" or "ConnX:" (no
+// backslash). False for anything that is not a valid ConnectX scan root.
 inline bool NormaliseNetworkLocation(const char *in, char *out, size_t outSize)
 {
-    if (!out || outSize < 6)
+    if (!out || outSize < 7)
         return false;
     out[0] = '\0';
     if (!in)
@@ -66,10 +66,12 @@ inline bool NormaliseNetworkLocation(const char *in, char *out, size_t outSize)
     while (len > 0 && (in[len - 1] == ' ' || in[len - 1] == '\t' ||
                        in[len - 1] == '\r' || in[len - 1] == '\n'))
         --len;
-    if (len < 5 || len >= outSize || _strnicmp(in, "ConX:", 5) != 0)
+    const size_t drive = OmniPlugins::ConnectXDriveLength(in);
+    if (drive == 0 || len < drive || len >= outSize)
         return false;
-    memcpy(out, "ConX:", 5);
-    for (size_t i = 5; i < len; ++i)
+    const char *alias = drive == 6 ? "ConnX:" : "ConX:";
+    memcpy(out, alias, drive);
+    for (size_t i = drive; i < len; ++i)
     {
         char c = in[i];
         if (c == '/')
@@ -77,9 +79,41 @@ inline bool NormaliseNetworkLocation(const char *in, char *out, size_t outSize)
         out[i] = c;
     }
     out[len] = '\0';
-    while (len > 5 && out[len - 1] == '\\')
+    while (len > drive && out[len - 1] == '\\')
         out[--len] = '\0';
     return IsConnectXScanRoot(out);
+}
+
+// True when the drive root of this ConX:/ConnX: path can be opened. Each
+// alias is checked on its own: a ConX: mount does not make ConnX: present
+// and the host's ConnX: mount does not make ConX: present.
+inline bool NetworkPathDrivePresent(const char *path)
+{
+    char normal[NetworkLocationKeyCapacity];
+    if (!NormaliseNetworkLocation(path, normal, sizeof(normal)))
+        return false;
+    const size_t drive = OmniPlugins::ConnectXDriveLength(normal);
+    char root[16];
+    if (drive == 0 || drive + 3 > sizeof(root))
+        return false;
+    memcpy(root, normal, drive);
+    root[drive] = '\\';
+    root[drive + 1] = '*'
+    ;
+    root[drive + 2] = '\0';
+    WIN32_FIND_DATAA found;
+    HANDLE find = FindFirstFileA(root, &found);
+    if (find != INVALID_HANDLE_VALUE)
+    {
+        FindClose(find);
+        return true;
+    }
+    char directory[16];
+    memcpy(directory, normal, drive);
+    directory[drive] = '\\';
+    directory[drive + 1] = '\0';
+    const DWORD attributes = GetFileAttributesA(directory);
+    return attributes != (DWORD)-1 && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
 }
 
 inline bool SameNetworkLocation(const char *a, const char *b)
@@ -202,14 +236,14 @@ inline NetworkLocationAvailability EvaluateNetworkLocation(const char *path, boo
 
 inline const char *NetworkHostMissingMessage()
 {
-    return "no ConX: drive: a ConnectX host (Aurora/FSD plugin, or the Omni host once built) must be running";
+    return "no ConX: or ConnX: drive: OmniConnectXHost.xex (at boot) or a ConnectX host (Aurora/FSD plugin) must be running";
 }
 
 inline const char *NetworkLocationReason(NetworkLocationAvailability state)
 {
     switch (state)
     {
-    case NetworkLocationInvalid: return "not a ConX: network path";
+    case NetworkLocationInvalid: return "not a ConX: or ConnX: network path";
     case NetworkLocationNoHost: return NetworkHostMissingMessage();
     case NetworkLocationShareNotConnected: return "share not connected";
     default: return "";
@@ -373,7 +407,7 @@ inline bool NetworkScanDir(const char *root, const char *dir, int depth, int max
     return true;
 }
 
-// Scans root (ConX: or ConX:\Games) for extracted game folders up to maxDepth
+// Scans root (ConX:/ConX:\Games or ConnX:/ConnX:\Games) for extracted game folders up to maxDepth
 // levels of subfolders. Returns the number added. unreadable receives folders
 // whose default.xex/metadata could not be read or that could not be opened.
 inline int ScanNetworkExtractedGames(const char *root, int maxDepth,

@@ -7,36 +7,79 @@ settings are shared dashboard settings, not per-profile appearance settings.
 
 ## ConnectX (extracted Xbox 360 games)
 
-- Today Omni360 does not connect to the PC itself. A legally available
-  compatible ConnectX module mounts the SMB share as the **ConX:** drive, and
-  Omni360 only reads that folder. The default folder is `ConX:` or
-  `ConX:\Games`. Omni360 does not distribute, install, patch or load the
-  proprietary module, and does not write flash, NAND or `launch.ini`.
+- Omni360 talks to the optional boot host `OmniConnectXHost.xex`, loaded by
+  DashLaunch from `launch.ini` `[Plugins]` (source and docs in
+  `native/omni-connectx-host/`). The host loads the user's compatible ConnectX
+  module, writes the SMB config, calls `SmbStartup`, creates `\??\ConnX:` and
+  verifies `ConnX:\Xbox360\System`. Omni360 does not distribute the ConnectX
+  module, and the repo does not contain the host XEX or any module binary.
+  Omni360 itself does not write flash, NAND or `launch.ini`.
+- Omni360 reads `ConnX:` (when the boot host mounted it) or `ConX:` (an
+  existing Aurora/FSD/compatible mount). The default folder is `ConnX:`;
+  `ConnX:\Games` and `ConX:\Games` both work. Omni accepts both aliases in
+  settings, network locations, scanning, provider claims and launch.
 - Put your own extracted disc folders on that share, for example
-  `ConX:\Games\Example\default.xex`. ISO files, GOD/STFS packages and original
+  `ConnX:\Games\Example\default.xex`. ISO files, GOD/STFS packages and original
   Xbox executables are not handled by this provider.
 - Settings > Plugins > Network games (ConnectX): Install from source (stays
   off), Enable, then configure:
   - **Server**: private IPv4 or PC host name (for example `ErrorPC`).
   - **Share**: one share name (for example `XboxGames`).
-  - **Folder**: `ConX:` or `ConX:\Games`.
-  - **Username**: share user name (for example `xbox`); saved in `settings.txt`.
-  - **Password**: session memory only; never written to `settings.txt`,
-    any credential file or logs. Setting it empty, Clear, Disable, Remove or
-    closing Omni wipes it.
+  - **Folder**: `ConnX:` or `ConnX:\Games` (or `ConX:` / `ConX:\Games`).
+  - **Server**: private IPv4 or PC host name, 1-15 ASCII characters, no slash.
+  - **Share**: one share name, 1-127 ASCII characters, no slash or TAB.
+  - **Username**: share user name, 0-63 ASCII characters, saved in `settings.txt`.
+  - **Password**: 0-14 ASCII characters (the module's field limit), session memory
+    only; never written to `settings.txt`, any credential file or logs. Omni
+    sends it in the host channel, wipes its session copy after Connect, and the
+    host wipes the channel copy after every operation. Setting it empty, Clear,
+    Disable, Remove or closing Omni also wipes it.
   - **Clear**: wipes the session password and removes the saved username.
-  - **Connect**: calls the marked native seam. It does not guess XDK APIs.
+  - **Connect**: sends Connect to `OmniConnectXHost.xex` over its channel
+    (`XexGetModuleHandle("OmniConnectXHost.xex")` + export ordinal 1),
+    waits up to 15 s, and reports success only when the host says the mount is
+    up (`state == OCX_MOUNTED` and `lastResult == OCX_OK`). If the host is not
+    running, Connect says so and fails. Disconnect asks the host to delete only
+    the `ConnX:` link the host created and restore the saved SMB config; a
+    mount Omni did not create is never touched.
+- The ConnectX row shows the live host status line from the channel (for
+  example `Host: Ready. ConnectX module loaded`) before the first Connect.
+- Plain error mapping in the ConnectX dialog: module not found, config write
+  failed, mount link failed, `ConnX:\Xbox360\System` did not open, host busy,
+  timeout, wrong username/password, share or PC not found, access denied, and
+  host not running.
 - The share settings are saved in `settings.txt` as `connectx-server:`,
   `connectx-share:`, `connectx-user:` and `connectx-library:`. A cached
-  background probe reports whether `ConX:` is readable; a reachable mount
-  triggers a library rescan. Choose a game in the normal library; the host
-  validates the folder, verifies its `default.xex` and launches via `ConX:`.
-- Native mounting is **not implemented**. `plugins/connectx/ConnectXMount.h`
-  is the single seam (`ConnectXConnect` / `ConnectXDisconnect`) and
-  `OMNI_CONNECTX_NATIVE_MOUNT_VERIFIED` is 0. The Connect button currently
-  shows that native mounting is unavailable and asks you to use an existing
-  mount. The questions needed to implement it are in
-  [XDK-QUESTIONS.md](XDK-QUESTIONS.md).
+  background probe reports whether the configured alias is readable; a
+  successful Connect or Disconnect triggers a library rescan. Choose a game in
+  the normal library; the host validates the folder, verifies its `default.xex`
+  and launches via `ConnX:` or `ConX:`.
+
+### Credentials and the NAND SMB setting (read this)
+
+The ConnectX module has no credential input except the SMB config field
+(category 3, index 0x10). The boot host therefore reads and saves the previous
+0x100 bytes in RAM, temporarily writes the one setting as
+`"<Computer>\<Share>\t<Username>\t<Password>\t"` (ANSI, trailing TAB) while
+connected, and writes the saved bytes back on Disconnect (or Restore).
+
+- The password is never written to a file by Omni or the host: only the session
+  and the host channel message hold it. The module itself reads it from that
+  SMB config field while connected.
+- **Crash or power loss while connected can leave the password in that NAND
+  setting** until the next Connect and Disconnect (or Restore). It is not in
+  `settings.txt`, logs or any file.
+- **No-password Guest route**: leave Username and Password empty in Omni. The
+  host sends the module's built-in Guest defaults; enable the Windows Guest
+  account and "Turn off password protected sharing", and give Guest Read on
+  the share. This may vary with Windows version.
+- The host INI holds only the module path; `INSTALL.md` in
+  `native/omni-connectx-host/` lists the exact INI, the `launch.ini` plugin line
+  and the one-step rollback. There are no secrets in the INI.
+- `plugins/connectx/ConnectXMount.h` remains the older marked seam, kept for
+  its tests; the Connect button now uses `plugins/connectx/ConnectXHostClient.h`.
+The host is still unproven on Xbox hardware; see
+[TEST-ON-XBOX.md](TEST-ON-XBOX.md) for the ordered console steps.
 - ConnectX often depends on obsolete SMB1. Do not expose SMB to the internet,
   or weaken the security of a general-purpose PC just to test this. Use an
   isolated, private, restricted read-only test share if a compatible setup
@@ -46,11 +89,12 @@ settings are shared dashboard settings, not per-profile appearance settings.
   Xbox and compatible driver. A slow SMB call during a scan or launch may
   still block; the mount probe is independent of the dashboard draw loop.
 
-### Network library locations (pass 18)
+### Network library locations (pass 18, updated in pass 19)
 
-An existing `ConX:` mount can be used without enabling the ConnectX plugin.
-Settings → Library → **Network locations** adds one or more paths (`ConX:` or
-`ConX:\Games`), each saved as a `network-games-path: <path>` line in
+An existing `ConnX:` or `ConX:` mount can be used without enabling the ConnectX
+plugin. Settings → Library → **Network locations** adds one or more paths
+(`ConnX:`, `ConnX:\Games`, `ConX:` or `ConX:\Games`), each saved as a
+`network-games-path: <path>` line in
 `settings.txt` (with `|depth` only when it is not the default 3). The row lists
 **Rescan**, **Edit** and **Remove**, and shows **Connected**, **share not
 connected**, or, when no host has mounted the drive,
@@ -117,9 +161,11 @@ blocked by Windows 11 by default.
 5. Note the PC IPv4 address with `ipconfig` (private `192.168.x.x`,
    `10.x.x.x` or `172.16-31.x.x`). A PC name must be 15 characters or fewer.
    Optional PC check: `Test-NetConnection <PC-IP> -Port 445` succeeds.
-6. In Omni: enable ConnectX, enter Server, Share, Folder, Username and
-   Password, then Connect. Connect reports the explicit native-mount blocker
-   message; `ConX:` does not appear in this build.
+6. In Omni: enable ConnectX, enter Server, Share, Folder (`ConnX:` or
+   `ConnX:\Games`), Username and Password (or leave both empty for a Guest
+   share), then Connect. The boot host must be installed and running (see
+   `native/omni-connectx-host/INSTALL.md`). Connect reports success only when
+   the host says `ConnX:` is mounted; error messages name the real failure.
 7. After testing, disable SMB1 with
    `Disable-WindowsOptionalFeature -Online -FeatureName SMB1Protocol` unless
    you need it, and remove the test share or account.

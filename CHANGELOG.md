@@ -2,6 +2,26 @@
 
 This changelog covers the plugin-preview fork builds on `master` (kidseib/omni360). Upstream release notes are separate.
 
+## 0.44.0-plugin-preview.8 — Pass 19 OmniConnectXHost boot host client
+
+### Added
+- `native/omni-connectx-host/` source and docs only (no XEX, module binary or build output): `OmniConnectXHost.cpp`, `OmniCxChannel.h`, `.def`, `.vcxproj`, `xex.xml`, `build.ps1`, `README.md`, `INSTALL.md`, `TEST-ON-XBOX.md`, `HOST-DESIGN.md`. Specialist work on the host is credited in the commit message.
+- `plugins/connectx/ConnectXHostClient.h/.cpp`: Omni finds `OmniConnectXHost.xex` with `XexGetModuleHandle` and `XexGetProcedureAddress(h, 1, &fn)`, validates the host limits (server 1-15, share 1-127, user 0-63, password 0-14, printable ASCII, no TAB, empty user/password for a Guest share), builds the UTF-16LE channel request, polls the response with a 15 s timeout, and never reports success unless the host reports `state == OCX_MOUNTED && lastResult == OCX_OK` for Connect or `state == OCX_IDLE && lastResult == OCX_OK` for Disconnect.
+- Plain error messages for module not found, config write failed, mount link failed, `ConnX:\Xbox360\System` did not open, host busy, timeout, wrong password, share not found and access denied. Absent host says the host is not running.
+- Settings shows the live host status line from the channel (for example `Host: Ready. ConnectX module loaded`) before the first Connect. Disconnect goes through the host; the host deletes only the `ConnX:` link it created.
+- `ConnX:` support in path validation, network library locations, scanning, provider claims and launch, alongside the existing `ConX:` alias. Default ConnectX folder is `ConnX:`; saved `ConX:` locations keep working.
+- Host client test `plugins/tests/connectx_host_client_test.cpp` for validation, UTF-16LE message building, timeout and busy with a fake clock/host, result/status mapping and absent host.
+- `native/omni-connectx-host/INSTALL.md` documents the exact `Hdd1:\OmniConnectXHost.ini`, the one `launch.ini` plugin line and the one-step rollback.
+
+### Credentials and NAND warning
+- The password lives only in the session and in the host channel message; it is never written to `settings.txt`, logs or any file. Omni wipes its session copy after Connect; the host wipes the channel copy after every operation.
+- The ConnectX module has no credential input except the SMB config field. The host therefore saves the old category 3 / index 0x10 bytes in RAM, temporarily writes `"<Computer>\<Share>\t<User>\t<Pass>\t"` with `ExSetXConfigSetting(3, 0x10, ...)` while connected, and restores the saved bytes on Disconnect. A crash or power loss while connected can leave the password in that setting until the next Connect and Disconnect (or Restore).
+- No-password route: for a Guest share, leave Username and Password empty; the module sends its built-in Guest defaults. This depends on Windows Guest sharing settings.
+
+### Still unproven on hardware
+- No console was available. The host XEX (32768 bytes, SHA256 `8385d238f5e910747ac8e48d2d0647c5cdf2cb3196fa5d08b21f77a352b67e5b`) and the full boot-to-game path are tested on PC contract tests only. Josh's ordered checklist is in `docs/dev/TEST-ON-XBOX.md`.
+- `plugins/connectx/ConnectXMount.h` remains the old marked seam; the Connect button now uses the host client instead.
+
 ## 0.44.0-plugin-preview.7 — Pass 18 network library locations
 
 ### Added

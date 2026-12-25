@@ -11,8 +11,8 @@ namespace OmniPlugins
 {
 enum
 {
-    ConnectXServerCapacity = 64,
-    ConnectXShareCapacity = 64,
+    ConnectXServerCapacity = 16,
+    ConnectXShareCapacity = 128,
     ConnectXUserCapacity = 64,
     ConnectXPasswordCapacity = 128
 };

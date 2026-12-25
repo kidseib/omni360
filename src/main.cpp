@@ -29,6 +29,7 @@ end-to-end on real hardware against a real 27-game library.
 #include "Launch.h"
 #include "../plugins/PluginRegistry.h"
 #include "../plugins/connectx/ConnectXConnection.h"
+#include "../plugins/connectx/ConnectXHostClient.h"
 #include "../plugins/catalog/CommunityCatalog.h"
 #include "../plugins/connectx/ConnectXConfig.h"
 #include "../plugins/connectx/ConnectXMount.h"
@@ -4376,11 +4377,11 @@ static void ConnectXLibraryRoot(char *out, size_t size)
 {
     GetSettingsShort("connectx-library: ", out, size);
     size_t n = strlen(out);
-    while (n > 5 && out[n - 1] == '\\')
+    while (n > 0 && out[n - 1] == '\\' && n > OmniPlugins::ConnectXDriveLength(out))
         out[--n] = '\0';
     if (!OmniPlugins::IsConnectXScanRoot(out))
     {
-        _snprintf(out, size, "ConX:");
+        _snprintf(out, size, "ConnX:");
         out[size - 1] = '\0';
     }
     CanonicalDriveCase(out);
@@ -4735,11 +4736,11 @@ static bool EditConnectXField(int field)
         _snprintf(current, sizeof(current), "%s", config.user); break;
     case CONNECTX_FIELD_FOLDER:
         key = "connectx-library: "; title = "ConnectX game folder";
-        help = "Mounted share folder: ConX: or ConX:\\Games.";
+        help = "Mounted share folder: ConnX: or ConnX:\\Games (ConX: also works).";
         _snprintf(current, sizeof(current), "%s", config.folder); break;
     case CONNECTX_FIELD_PASSWORD:
         title = "ConnectX password";
-        help = "Used for this session only. Never saved or logged.";
+        help = "Use 14 ASCII characters at most. For this session only. Leave empty for a Guest share.";
         break;
     default: return false;
     }
@@ -4755,9 +4756,9 @@ static bool EditConnectXField(int field)
     if (field == CONNECTX_FIELD_PASSWORD)
     {
         // Keep the password out of settings.txt and logs; empty clears it.
-        if (typed.size() >= sizeof(g_connectXPassword) || !OmniPlugins::ConnectXPasswordValid(typed.c_str()))
+        if (typed.size() >= sizeof(g_connectXPassword) || !OmniPlugins::ConnectXHostPasswordValid(typed.c_str()))
         {
-            ShowMessageUI("Invalid password", "Use printable ASCII characters, 127 at most.", NULL);
+            ShowMessageUI("Invalid password", "Use printable ASCII characters, 14 at most. Leave empty for a Guest share.", NULL);
             return false;
         }
         strcpy(g_connectXPassword, typed.c_str());
@@ -4768,26 +4769,27 @@ static bool EditConnectXField(int field)
     switch (field)
     {
     case CONNECTX_FIELD_SERVER:
-        if (!OmniPlugins::ConnectXServerValid(typed.c_str()))
-            reason = "Enter a private IPv4 address or PC host name, e.g. 192.168.1.50 or ErrorPC.";
+        if (!OmniPlugins::ConnectXHostServerValid(typed.c_str()))
+            reason = "Enter a private IPv4 address or PC host name (1-15 characters), e.g. 192.168.1.50 or ErrorPC.";
         break;
     case CONNECTX_FIELD_SHARE:
-        if (!OmniPlugins::ConnectXShareValid(typed.c_str()))
+        if (!OmniPlugins::ConnectXHostShareValid(typed.c_str()))
             reason = "Enter one share name without slashes, e.g. XboxGames.";
         break;
     case CONNECTX_FIELD_USER:
-        if (!OmniPlugins::ConnectXUserValid(typed.c_str()))
-            reason = "Enter a username without spaces, e.g. xbox.";
+        if (!OmniPlugins::ConnectXHostUserValid(typed.c_str()))
+            reason = "Enter a username without spaces, e.g. xbox. Leave empty for a Guest share.";
         break;
     case CONNECTX_FIELD_FOLDER:
     {
         for (size_t i = 0; i < typed.size(); ++i)
             if (typed[i] == '/') typed[i] = '\\';
-        while (typed.size() > 5 && typed[typed.size() - 1] == '\\')
+        const size_t drive = OmniPlugins::ConnectXDriveLength(typed.c_str());
+        while (typed.size() > drive && drive > 0 && typed[typed.size() - 1] == '\\')
             typed.erase(typed.size() - 1);
-        if (typed.empty()) typed = "ConX:";
+        if (typed.empty()) typed = "ConnX:";
         if (typed.size() >= MAX_TEXT_LENGTH || !OmniPlugins::IsConnectXScanRoot(typed.c_str()))
-            reason = "Use ConX: or a folder such as ConX:\\Games.";
+            reason = "Use ConnX: or a folder such as ConnX:\\Games (ConX: also works).";
         break;
     }
     default: break;
@@ -4806,8 +4808,10 @@ static bool EditConnectXField(int field)
     return true;
 }
 
-// Calls the marked native seam in plugins/connectx/ConnectXMount.h. No XDK
-// call is made until the verified interface answers in docs/dev/XDK-QUESTIONS.md.
+// Send one Connect request to OmniConnectXHost.xex and wait for its answer.
+// The host owns the config write, SmbStartup, the ConnX: link and the
+// ConnX:\Xbox360\System check. Success is reported only when the host says
+// the mount is up. The password is sent in the channel and then wiped.
 static bool TryConnectXMount()
 {
     if (!g_allowCommunityPlugins && g_pluginSettings.community[OmniPlugins::PluginConnectX])
@@ -4820,28 +4824,28 @@ static bool TryConnectXMount()
     }
     OmniPlugins::ConnectXConfig config;
     ConnectXConfigFromSettings(config);
-    char reason[160];
-    if (!OmniPlugins::ConnectXConfigValid(config, g_connectXPassword, reason, sizeof(reason)))
+    char reason[192];
+    if (!OmniPlugins::ConnectXHostConfigValid(config, g_connectXPassword, reason, sizeof(reason)))
     {
         ShowMessageUI("ConnectX is not ready", reason, NULL);
         return false;
     }
-    const OmniPlugins::ConnectXMountReport report =
-        OmniPlugins::ConnectXConnect(config, g_connectXPassword);
-    dprintf("[plugins] connectx connect: result %d - %s\n", (int)report.result, report.message);
+    const OmniPlugins::ConnectXHostOutcome outcome = OmniPlugins::ConnectXHostConnect(
+        config.server, config.share, config.user, g_connectXPassword);
+    SecureZeroMemory(g_connectXPassword, sizeof(g_connectXPassword));
+    dprintf("[plugins] connectx connect: result 0x%X - %s\n", (unsigned)outcome.code, outcome.message);
     LogFlush();
-    ShowMessageUI("ConnectX", report.message, NULL);
-    return report.result == OmniPlugins::ConnectXMountOk;
+    ShowMessageUI("ConnectX", outcome.message, NULL);
+    return outcome.success;
 }
 
-static void TryDisconnectXMount()
+static bool TryDisconnectXMount()
 {
-    OmniPlugins::ConnectXConfig config;
-    ConnectXConfigFromSettings(config);
-    const OmniPlugins::ConnectXMountReport report = OmniPlugins::ConnectXDisconnect(config);
-    dprintf("[plugins] connectx disconnect: result %d - %s\n", (int)report.result, report.message);
+    const OmniPlugins::ConnectXHostOutcome outcome = OmniPlugins::ConnectXHostDisconnect();
+    dprintf("[plugins] connectx disconnect: result 0x%X - %s\n", (unsigned)outcome.code, outcome.message);
     LogFlush();
-    ShowMessageUI("ConnectX", report.message, NULL);
+    ShowMessageUI("ConnectX", outcome.message, NULL);
+    return outcome.success;
 }
 
 // Clear credentials: wipe the session password and remove the saved username.
@@ -5097,28 +5101,14 @@ static bool SaveNetworkLocations(const OmniPlugins::NetworkLocations &list)
     return ok;
 }
 
-// A readable ConX: root means a host has mounted the drive. When it is not
-// readable there is no ConX: drive at all, so the plain-words detector says
-// what is missing and what to do.
-static bool NetworkConXRootReadable()
-{
-    WIN32_FIND_DATAA found;
-    HANDLE find = FindFirstFileA("ConX:\\*", &found);
-    if (find != INVALID_HANDLE_VALUE)
-    {
-        FindClose(find);
-        return true;
-    }
-    const DWORD attributes = GetFileAttributesA("ConX:\\");
-    return attributes != (DWORD)-1 && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-}
-
+// A readable ConX: or ConnX: drive means a host has mounted that alias. The
+// drive is checked per path so a ConX: mount does not mask a missing ConnX:.
 static bool NetworkPathReadable(const char *path)
 {
     char normal[OmniPlugins::NetworkLocationKeyCapacity];
     if (!OmniPlugins::NormaliseNetworkLocation(path, normal, sizeof(normal)))
         return false;
-    if (!NetworkConXRootReadable())
+    if (!OmniPlugins::NetworkPathDrivePresent(normal))
         return false;
     char pattern[OmniPlugins::NetworkLocationKeyCapacity + 8];
     _snprintf(pattern, sizeof(pattern), "%s\\*", normal);
@@ -5133,9 +5123,22 @@ static bool NetworkPathReadable(const char *path)
 
 static OmniPlugins::NetworkLocationAvailability NetworkLocationAvailabilityFor(const char *path)
 {
-    const bool drive = NetworkConXRootReadable();
+    const bool drive = OmniPlugins::NetworkPathDrivePresent(path);
     const bool readable = drive && NetworkPathReadable(path);
     return OmniPlugins::EvaluateNetworkLocation(path, drive, readable);
+}
+
+// Host status line for Settings: the live channel line from
+// OmniConnectXHost.xex (for example "Ready. ConnectX module loaded"), or the
+// plain no-host message when it is not running.
+static void ConnectXHostStatusForSettings(char *out, size_t outSize)
+{
+    char status[160];
+    if (OmniPlugins::ConnectXHostQueryStatus(status, sizeof(status)))
+        _snprintf(out, outSize, "Host: %.160s", status);
+    else
+        _snprintf(out, outSize, "Host not running. %.160s", OmniPlugins::NetworkHostMissingMessage());
+    out[outSize - 1] = '\0';
 }
 
 // ---------------------------------------------------------------------------
@@ -9238,14 +9241,14 @@ static void AddNetworkLocationUI(Library &lib, const char *gamesPath, SettingsOu
     }
     char typed[OmniPlugins::NetworkLocationKeyCapacity];
     if (!PromptNetworkLocation("Add network location",
-            "Mounted ConnectX path: ConX: or a folder such as ConX:\\Games. The share must already be mounted by a ConnectX host.",
-            "ConX:\\Games", typed, sizeof(typed)))
+            "Mounted ConnectX path: ConnX: or a folder such as ConnX:\\Games (ConX: also works). Start or connect the host first.",
+            "ConnX:\\Games", typed, sizeof(typed)))
         return;
     OmniPlugins::NetworkLocation location;
     if (!OmniPlugins::ParseNetworkLocationValue(typed, &location))
     {
         ShowMessageUI("Not a network path",
-            "Enter ConX: or a folder on the mounted share, for example ConX:\\Games.", typed);
+            "Enter ConnX: or a folder on the mounted share, for example ConnX:\\Games (ConX: also works).", typed);
         return;
     }
     if (OmniPlugins::FindNetworkLocation(g_networkLocations, location.path))
@@ -9278,14 +9281,14 @@ static void EditNetworkLocationUI(int index, Library &lib, const char *gamesPath
     const int depth = g_networkLocations.items[index].depth;
     char typed[OmniPlugins::NetworkLocationKeyCapacity];
     if (!PromptNetworkLocation("Change network location",
-            "Mounted ConnectX path: ConX: or a folder such as ConX:\\Games.",
+            "Mounted ConnectX path: ConnX: or a folder such as ConnX:\\Games (ConX: also works).",
             oldPath, typed, sizeof(typed)))
         return;
     OmniPlugins::NetworkLocation location;
     if (!OmniPlugins::ParseNetworkLocationValue(typed, &location))
     {
         ShowMessageUI("Not a network path",
-            "Enter ConX: or a folder on the mounted share, for example ConX:\\Games.", typed);
+            "Enter ConnX: or a folder on the mounted share, for example ConnX:\\Games (ConX: also works).", typed);
         return;
     }
     if (OmniPlugins::SameNetworkLocation(location.path, oldPath))
@@ -19683,17 +19686,18 @@ static void BuildSettingsPage(SettingsPage &page, const Library &lib, const char
         AddSettingsControl(page, SETTINGS_CONTROL_CHECK, Tr(STR_AUTOSCAN), SETTINGS_ROW_AUTOSCAN,
                            Tr(STR_AUTOSCAN_HELP));
         page.rows[page.count - 1].controls[2].on = AutoScanOn();
-        // Network library locations: ConX: mounts added by hand, listed
+        // Network library locations: ConX:/ConnX: mounts added by hand, listed
         // beside local folders. Each row says whether the share is usable
-        // and can be rescanned, edited or removed. When no host has mounted
-        // ConX:, the plain-words line says what is missing and what to do.
+        // and can be rescanned, edited or removed. The host row shows the live
+        // OmniConnectXHost.xex status, or the plain no-host message.
         AddSettingsRow(page, SETTINGS_VIEW_HEADING, "Network locations");
         AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Add network location", SETTINGS_ROW_NETWORK_ADD,
-                           "Add a mounted ConnectX path, for example ConX: or ConX:\\Games.");
-        if (!NetworkConXRootReadable())
+                           "Add a mounted ConnectX path, for example ConnX: or ConnX:\\Games (ConX: also works).");
         {
+            static char hostStatus[256];
+            ConnectXHostStatusForSettings(hostStatus, sizeof(hostStatus));
             SettingsRowView &hostRow = AddSettingsRow(page, SETTINGS_VIEW_LINE, "ConnectX host");
-            hostRow.status = OmniPlugins::NetworkHostMissingMessage();
+            hostRow.status = hostStatus;
         }
         ReadNetworkLocations();
         for (int n = 0; n < g_networkLocations.count; ++n)
@@ -20459,20 +20463,12 @@ static void BuildSettingsPage(SettingsPage &page, const Library &lib, const char
             if (g_pluginSettings.enabled[i] && i == OmniPlugins::PluginConnectX)
             {
                 static char connectStatus[MAX_TEXT_LENGTH + 48];
-                char root[MAX_TEXT_LENGTH];
-                ConnectXLibraryRoot(root, sizeof(root));
-                const int state = ConnectXProbeState();
-                if (!NetworkConXRootReadable())
-                    _snprintf(connectStatus, sizeof(connectStatus), "%s", OmniPlugins::NetworkHostMissingMessage());
-                else
-                    _snprintf(connectStatus, sizeof(connectStatus), "%s: %s", root, state == 1 ? "Mounted" :
-                              state == 0 ? "Not mounted / offline" : "Checking");
-                connectStatus[sizeof(connectStatus) - 1] = '\0';
+                ConnectXHostStatusForSettings(connectStatus, sizeof(connectStatus));
                 row.status = connectStatus;
                 AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Connect", SETTINGS_ROW_CONNECTX_CONNECT,
-                                   "Uses the config below. Native mount is not verified in this build.");
+                                   "Send the settings below to OmniConnectXHost.xex and mount ConnX:.");
                 AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Disconnect", SETTINGS_ROW_CONNECTX_DISCONNECT,
-                                   "Never closes a mount owned by another app.");
+                                   "Ask the host to disconnect its own ConnX: mount. A mount Omni did not create is left alone.");
 
                 OmniPlugins::ConnectXConfig cx;
                 ConnectXConfigFromSettings(cx);
@@ -20493,17 +20489,17 @@ static void BuildSettingsPage(SettingsPage &page, const Library &lib, const char
                     "One share name, e.g. XboxGames.");
                 AddSettingsRow(page, SETTINGS_VIEW_LINE, cxFolder);
                 AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Edit", SETTINGS_ROW_CONNECTX_FOLDER,
-                    "Mounted folder: ConX: or ConX:\\Games.");
+                    "Mounted folder: ConnX: or ConnX:\\Games (ConX: also works).");
                 AddSettingsRow(page, SETTINGS_VIEW_LINE, cxUser);
                 AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Edit", SETTINGS_ROW_CONNECTX_USER,
                     "Share username, saved in settings.txt.");
                 AddSettingsRow(page, SETTINGS_VIEW_LINE, cxPass);
                 AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Set", SETTINGS_ROW_CONNECTX_PASSWORD,
-                    "Session only; never saved to settings.txt or logs.");
+                    "14 ASCII characters at most. Session only; never saved to settings.txt or logs. Empty for Guest.");
                 AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Clear", SETTINGS_ROW_CONNECTX_CLEAR,
                     "Clear the session password and saved username.");
-                AddSettingsRow(page, SETTINGS_VIEW_LINE, "Native mount").status =
-                    "Not available in this build";
+                AddSettingsRow(page, SETTINGS_VIEW_LINE, "Mount control").status =
+                    "OmniConnectXHost.xex: ConnX: via host channel";
             }
         }
         if (!anyInstalled)
@@ -21061,7 +21057,9 @@ static SettingsOutcome RunSettingsRow(SettingsRow row, int arg, Library &lib, ch
     case SETTINGS_ROW_CONNECTX_CONNECT:
         if (TryConnectXMount()) outcome.rescanLibrary = true;
         break;
-    case SETTINGS_ROW_CONNECTX_DISCONNECT: TryDisconnectXMount(); break;
+    case SETTINGS_ROW_CONNECTX_DISCONNECT:
+        if (TryDisconnectXMount()) outcome.rescanLibrary = true;
+        break;
     case SETTINGS_ROW_PLUGIN_TOGGLE:
         if (OmniPlugins::ValidPluginIndex(arg) &&
             ChangeBuiltInPlugin(arg, g_pluginSettings.enabled[arg] ? OmniPlugins::DisablePlugin : OmniPlugins::EnablePlugin) &&

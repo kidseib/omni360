@@ -220,9 +220,9 @@ void ConfigureLaunchPlugins(const OmniPlugins::PluginState &state, const char *c
     ConfigureConnectXProbe(state.enabled[OmniPlugins::PluginConnectX], connectXRoot);
 }
 
-// Settings-owned ConX: library locations. A game in one of these is an
-// ordinary library entry: its launch does not depend on the ConnectX plugin
-// switch, and its availability is checked against the live ConX: mount.
+// Settings-owned ConX:/ConnX: library locations. A game in one of these is
+// an ordinary library entry: its launch does not depend on the ConnectX
+// plugin switch, and its availability is checked against the live mount.
 static OmniPlugins::NetworkLocations g_networkLocations;
 
 void ConfigureLaunchNetworkLocations(const char *const *paths, int count)
@@ -248,17 +248,10 @@ static bool IsAddedNetworkLocationFolder(const char *folder)
     return false;
 }
 
-static bool LaunchNetworkRootReadable()
+static bool LaunchNetworkRootReadable(const char *folder)
 {
-    WIN32_FIND_DATAA found;
-    HANDLE find = FindFirstFileA("ConX:\\*", &found);
-    if (find != INVALID_HANDLE_VALUE)
-    {
-        FindClose(find);
-        return true;
-    }
-    const DWORD attributes = GetFileAttributesA("ConX:\\");
-    return attributes != (DWORD)-1 && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    // Check the alias the location itself uses: ConX: or ConnX:.
+    return OmniPlugins::NetworkPathDrivePresent(folder);
 }
 
 static bool LaunchNetworkFolderReadable(const char *folder)
@@ -288,7 +281,7 @@ static OmniPlugins::LaunchPlan PrepareNetworkLocationLaunch(const char *folder)
         plan.reason = "This network game folder is not valid.";
         return plan;
     }
-    const bool drive = LaunchNetworkRootReadable();
+    const bool drive = LaunchNetworkRootReadable(folder);
     const bool readable = drive && LaunchNetworkFolderReadable(folder);
     const OmniPlugins::NetworkLocationAvailability availability =
         OmniPlugins::EvaluateNetworkLocation(folder, drive, readable);
@@ -882,8 +875,8 @@ static void LaunchProviderExecutable(const OmniPlugins::LaunchPlan &plan)
 {
     if (plan.networkIdentity == OmniPlugins::NetworkConnectX)
     {
-        // ConX: belongs to the already installed system driver; explicitly
-        // use its alias, never remount it to a guessed device object.
+        // ConX:/ConnX: belongs to the installed system driver or the boot
+        // host; explicitly use its alias, never remount it to a guessed object.
         FinishLibraryCacheWrite(5000);
         LogFlush();
         XLaunchNewImage(plan.executable, 0);

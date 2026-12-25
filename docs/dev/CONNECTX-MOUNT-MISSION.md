@@ -1,5 +1,25 @@
 # Native ConnectX mounting — Windows/XDK integration mission
 
+## Pass 19 status: boot host path implemented (not hardware-tested)
+
+The specialist finished `OmniConnectXHost.xex` (source and docs in
+`native/omni-connectx-host/`; built XEX in the Desktop preview kit only). It loads the
+user's ConnectX module from its own INI, calls `SmbStartup` (ordinal 23), writes the
+module's SMB config, creates `\??\ConnX:` and verifies `ConnX:\Xbox360\System`. Omni's
+`plugins/connectx/ConnectXHostClient.h/.cpp` finds the host with
+`XexGetModuleHandle("OmniConnectXHost.xex")` + export ordinal 1, validates host limits,
+sends Connect/Disconnect over the UTF-16LE channel and polls with a 15 s timeout. Success
+is reported only when the host says mounted + OK (Connect) or idle + OK (Disconnect).
+
+Credentials: the password is only in session memory and the channel message; the host
+temporarily writes the module's one SMB config field (category 3 / index 0x10) because the
+module has no other credential input, and restores the saved bytes on Disconnect. A crash or
+power loss while connected can leave it there until the next Connect and Disconnect. The docs
+in `native/omni-connectx-host/INSTALL.md`, `docs/dev/CONNECTX-NETISO.md` and
+`docs/dev/TEST-ON-XBOX.md` state this plainly and give the no-password Guest share route.
+The boot-to-game path is still unproven on Xbox hardware. The older notes below are kept
+for history.
+
 Hardware feedback: the user installed/enabled ConnectX and selected Folder. Omni only asks for an already-mounted ConX: path. This is **not** a complete ConnectX integration. The desired workflow is to enter the SMB server, share, username and password inside Omni, explicitly connect, scan and launch games, without launching Aurora first.
 
 ## Verify the actual module interface before changing native code

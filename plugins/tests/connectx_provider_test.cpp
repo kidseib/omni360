@@ -53,7 +53,13 @@ int main() {
         Request invalid={bad[i]}; assert(ResolveBuiltInLaunch(invalid,services,reloaded).action==BlockLaunch);
     }
     assert(IsConnectXScanRoot("ConX:") && IsConnectXScanRoot("ConX:\\") && IsConnectXScanRoot(game.folder));
-    assert(!IsConnectXScanRoot("ConX:Games"));
+    assert(IsConnectXScanRoot("ConnX:") && IsConnectXScanRoot("ConnX:\\") &&
+           IsConnectXGameFolder("ConnX:\\Games\\Test"));
+    assert(!IsConnectXScanRoot("ConX:Games") && !IsConnectXScanRoot("ConnX:Games"));
+    const char *badConn[]={"ConnX:","ConnX:\\","ConnX:\\..\\Test","ConnX:\\Games\\\\Test","ConnX:Games"};
+    for(size_t i=0;i<sizeof(badConn)/sizeof(badConn[0]);++i) {
+        Request invalid={badConn[i]}; assert(ResolveBuiltInLaunch(invalid,services,reloaded).action==BlockLaunch);
+    }
     char file[PathCapacity]; assert(!ChildFile(game.folder,"default.xex",file,sizeof(file)));
     assert(PrivateIPv4("192.168.1.10") && PrivateIPv4("10.7.0.1") && PrivateIPv4("172.31.0.1"));
     assert(!PrivateIPv4("172.32.0.1") && !PrivateIPv4("8.8.8.8") && !PrivateIPv4("10.01.0.1") && !PrivateIPv4("10.0.0.256") && !PrivateIPv4("10.0.0.1:4323"));
@@ -64,6 +70,11 @@ int main() {
     assert(strcmp(pattern,"ConX:\\*")==0);
     assert(ConnectXProbePaths("ConX:\\Games",directory,pattern,sizeof(directory)));
     assert(strcmp(directory,"ConX:\\Games")==0 && strcmp(pattern,"ConX:\\Games\\*")==0);
+    assert(ConnectXProbePaths("ConnX:",directory,pattern,sizeof(directory)));
+    assert(strcmp(directory,"ConnX:\\")==0 && strcmp(pattern,"ConnX:\\*")==0);
+    assert(ConnectXProbePaths("ConnX:\\Games",directory,pattern,sizeof(directory)));
+    assert(strcmp(directory,"ConnX:\\Games")==0 && strcmp(pattern,"ConnX:\\Games\\*")==0);
+    assert(!ConnectXProbePaths("ConnX:\\..\\Games",directory,pattern,sizeof(directory)));
     assert(!ConnectXProbePaths("ConX:\\..\\Games",directory,pattern,sizeof(directory)));
     assert(!ConnectXProbePaths("ConX:\\Games",directory,pattern,5));
     puts("ConnectX and NetISO provider regression passed");

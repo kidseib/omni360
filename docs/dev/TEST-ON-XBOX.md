@@ -1,3 +1,90 @@
+## Pass 19 candidate — OmniConnectXHost boot host client and ConnX: mount (physical Xbox tests still required)
+
+Status: source built after pass 19. Version string: `0.44.0-plugin-preview.8`.
+Candidate build info and SHA-256 are filled in after the build (see the preview.8 block at
+the end of this pass section).
+
+What changed since preview.7:
+- New source/docs folder `native/omni-connectx-host/` (no XEX, no module binary, no build
+  output in git). The built `OmniConnectXHost.xex` is in the Desktop preview kit only
+  (32768 bytes, SHA256
+  `8385d238f5e910747ac8e48d2d0647c5cdf2cb3196fa5d08b21f77a352b67e5b`).
+- `plugins/connectx/ConnectXHostClient.h/.cpp` finds the host with
+  `XexGetModuleHandle("OmniConnectXHost.xex")` + `XexGetProcedureAddress(h, 1, &fn)`,
+  validates host limits (server 1-15, share 1-127, user 0-63, password 0-14, ASCII, no TAB,
+  empty user/password for Guest), sends Connect/Disconnect, polls with a 15 s timeout, and never
+  reports success unless the host reports mounted + OK (Connect) or idle + OK (Disconnect).
+- Settings shows the live host status line (`Host: Ready. ConnectX module loaded`) before the
+  first Connect. Errors say plainly: module not found, config write failed, mount link failed,
+  `ConnX:\\Xbox360\\System` did not open, host busy, timeout, wrong password, share not found,
+  access denied, or host not running.
+- `ConnX:` is accepted beside `ConX:` in Settings, network locations, scanning, provider claims
+  and launch. Default folder is `ConnX:`; saved `ConX:` settings still work.
+- Credentials: password only in session memory and the host channel message; never in
+  `settings.txt`, logs or files. Omni wipes its session copy after Connect; the host wipes the
+  channel copy after every operation. The module itself reads the password from the SMB config
+  field, so the host saves the old 0x100 bytes in RAM, temporarily writes
+  `"<Computer>\<Share>\t<User>\t<Pass>\t"` to category 3 / index 0x10 while connected, and
+  restores the saved bytes on Disconnect. A crash or power loss while connected can leave it
+  there until the next Connect and Disconnect (or Restore). No-password route: use a Guest share
+  and leave Username and Password empty (see `native/omni-connectx-host/INSTALL.md` section 6).
+
+### Ordered steps on the Xbox (do in this order)
+
+Use a separate dashboard folder; back up `settings.txt` and `launch.ini` privately. Do not
+change DashLaunch, Aurora, drivers or NAND from a PC. Stop if boot does not reach the dash;
+roll back first (delete the one plugin line and reboot).
+
+1. Copy the kit's `OmniConnectXHost.xex` to `Hdd1:\\Plugins\\OmniConnectXHost.xex` (verify
+   SHA256 `8385d238f5e910747ac8e48d2d0647c5cdf2cb3196fa5d08b21f77a352b67e5b`). Confirm your
+   ConnectX module is at `Hdd1:\\Plugins\\connectx.xex` (or change `Module=` below).
+2. Create `Hdd1:\\OmniConnectXHost.ini` with exactly these two lines (no credentials):
+   ```ini
+   [OmniConnectX]
+   Module=Hdd1:\\Plugins\\connectx.xex
+   ```
+3. Back up `launch.ini` as `launch.ini.bak`. Open `launch.ini`, find `[Plugins]`, and add
+   this one line using a free slot (slot 3 here):
+   `plugin3 = Hdd1:\\Plugins\\OmniConnectXHost.xex`
+   Do not change any other setting. One-step rollback: delete (or `//` comment) that one line,
+   save, reboot. The host files can stay on HDD unused.
+4. Reboot. The console must reach the dash as before. If it hangs, roll back and report.
+5. Copy the new `Omni360.xex` to a new folder such as
+   `Hdd1:\\Apps\\Omni360Preview8\\Omni360.xex` and launch it manually. About must show
+   `v0.44.0-plugin-preview.8`. Open Settings → Plugins → Network games (ConnectX). Before the
+   first Connect, the row must show the host status line `Host: Ready. ConnectX module loaded`.
+   If it shows a module-not-found status, fix `Module=` in the INI and reboot. If it shows
+   `Host not running`, check the `launch.ini` plugin line and reboot.
+6. Enter Server (private IPv4 or PC name, max 15 chars), Share, Folder `ConnX:` or
+   `ConnX:\\Games`, Username (0-63 chars), Password (0-14 chars, session only; leave Username
+   and Password empty for a Guest share), then Connect. Success must come from the host: the
+   dialog shows `Connected` (or `Connected. The share has no Xbox360\\System folder`). If it
+   fails, note the exact plain message (module not found, config write failed, mount link
+   failed, `ConnX:\\Xbox360\\System` did not open, host busy, timeout, wrong password, share
+   not found, access denied).
+7. Open Settings → Library → Network locations. The ConnectX host row shows the live host
+   status. Add `ConnX:\\Games` (or `ConnX:`); its row must show **Connected**. Put at least
+   one extracted game folder on the share, for example `ConnX:\\Games\\Example\\default.xex`.
+   Rescan; the game appears in the library with the `(ConnectX)` tag.
+8. Launch that game from the library with **A**. Confirm `default.xex` starts and its
+   assets/levels load over the share (report black screen, missing files, or immediate return).
+9. Return to Omni and Disconnect. The host must answer `Disconnected. Previous share settings
+   restored` (or `Not connected`), and `ConnX:` must no longer open. Confirm Omni did not touch
+   an existing `ConX:` mount or any driver/`launch.ini` file. Also test the failure cases in
+   `native/omni-connectx-host/TEST-ON-XBOX.md` section 4 (wrong password, wrong share, PC off,
+   15-character password rejected before any NAND write).
+10. Optional no-password Guest route: with a Windows Guest share configured, leave Username and
+    Password empty, Connect, launch a game, Disconnect.
+11. Power-loss note: if the console loses power while connected, the host cannot restore the
+    saved SMB setting. Next boot, Connect and Disconnect (or Restore) to write the old bytes
+    back. Check that no Omni log or `settings.txt` contains the password.
+
+PC tests already passed for this source: ten C++03 host tests (new
+`connectx_host_client_test`), the community catalog test, the NetISO PC self-test and bridge
+tests, and the doc link check. These prove the portable host channel contract with a fake
+host on a PC; they do not prove the host XEX loads at boot, mounts SMB, or launches from
+`ConnX:` on an Xbox.
+
 ## Pass 18 candidate — network library locations (physical Xbox tests still required)
 
 Status: source built after pass 18. Version string: `0.44.0-plugin-preview.7`.
