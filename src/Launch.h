@@ -19,6 +19,9 @@ void LaunchInstalledGame(const InstalledGame &game);
 // Source-level plugin settings and preflight for the library launch UI.
 namespace OmniPlugins { struct PluginState; }
 void ConfigureLaunchPlugins(const OmniPlugins::PluginState &state, const char *connectXRoot);
+// Network library locations added under Settings. Their extracted games scan
+// and launch like local games even when the ConnectX plugin switch is off.
+void ConfigureLaunchNetworkLocations(const char *const *paths, int count);
 bool IsPluginManagedGame(const InstalledGame &game);
 const char *PluginLaunchBlockReason(const InstalledGame &game);
 // Same preflight for a file path, so the Files browser and app launch cannot

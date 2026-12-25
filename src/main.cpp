@@ -32,6 +32,7 @@ end-to-end on real hardware against a real 27-game library.
 #include "../plugins/catalog/CommunityCatalog.h"
 #include "../plugins/connectx/ConnectXConfig.h"
 #include "../plugins/connectx/ConnectXMount.h"
+#include "../plugins/connectx/NetworkLibrary.h"
 #include "Trainers.h" // the cheat picker
 #include "LibraryCache.h"
 #include "Recents.h"
@@ -5050,6 +5051,94 @@ static bool WriteSettingsLines(const char *key, const char *const *values, int c
 }
 
 // ---------------------------------------------------------------------------
+// Network library locations (ConX: mounts added under Settings)
+// ---------------------------------------------------------------------------
+// Each lives on its own "network-games-path: " line, kept apart from
+// "games-path: " so local storage accounting, installs and deletion never
+// treat a share as local storage. The location model and availability words
+// live in plugins/connectx/NetworkLibrary.h, shared with the host tests.
+static OmniPlugins::NetworkLocations g_networkLocations;
+
+static void ReadNetworkLocations()
+{
+    OmniPlugins::NetworkLocations next;
+    SettingsIn fdCopy;
+    SettingsIn *fd = OpenSettings(fdCopy) ? &fdCopy : NULL;
+    if (fd != NULL)
+    {
+        char line[OmniPlugins::NetworkLocationKeyCapacity + 32];
+        while (SettingsGets(line, sizeof(line), fd) != NULL)
+        {
+            if (line[0] == '#' ||
+                strncmp(line, NETWORK_LOCATION_KEY, NETWORK_LOCATION_KEY_LEN) != 0)
+                continue;
+            OmniPlugins::NetworkLocation location;
+            if (OmniPlugins::ParseNetworkLocationValue(line, &location))
+                OmniPlugins::AddNetworkLocation(next, location.path, location.depth);
+        }
+    }
+    g_networkLocations = next;
+}
+
+static bool SaveNetworkLocations(const OmniPlugins::NetworkLocations &list)
+{
+    static char values[OmniPlugins::NetworkLocationsMax][OmniPlugins::NetworkLocationKeyCapacity + 16];
+    const char *refs[OmniPlugins::NetworkLocationsMax];
+    const int count = list.count < 0 ? 0 :
+        (list.count > OmniPlugins::NetworkLocationsMax ? OmniPlugins::NetworkLocationsMax : list.count);
+    for (int i = 0; i < count; ++i)
+    {
+        OmniPlugins::FormatNetworkLocationValue(list.items[i].path, list.items[i].depth,
+                                                values[i], sizeof(values[i]));
+        refs[i] = values[i];
+    }
+    const bool ok = WriteSettingsLines(NETWORK_LOCATION_KEY, refs, count);
+    ReadNetworkLocations();
+    return ok;
+}
+
+// A readable ConX: root means a host has mounted the drive. When it is not
+// readable there is no ConX: drive at all, so the plain-words detector says
+// what is missing and what to do.
+static bool NetworkConXRootReadable()
+{
+    WIN32_FIND_DATAA found;
+    HANDLE find = FindFirstFileA("ConX:\\*", &found);
+    if (find != INVALID_HANDLE_VALUE)
+    {
+        FindClose(find);
+        return true;
+    }
+    const DWORD attributes = GetFileAttributesA("ConX:\\");
+    return attributes != (DWORD)-1 && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
+static bool NetworkPathReadable(const char *path)
+{
+    char normal[OmniPlugins::NetworkLocationKeyCapacity];
+    if (!OmniPlugins::NormaliseNetworkLocation(path, normal, sizeof(normal)))
+        return false;
+    if (!NetworkConXRootReadable())
+        return false;
+    char pattern[OmniPlugins::NetworkLocationKeyCapacity + 8];
+    _snprintf(pattern, sizeof(pattern), "%s\\*", normal);
+    pattern[sizeof(pattern) - 1] = '\0';
+    WIN32_FIND_DATAA found;
+    HANDLE find = FindFirstFileA(pattern, &found);
+    if (find == INVALID_HANDLE_VALUE)
+        return false;
+    FindClose(find);
+    return true;
+}
+
+static OmniPlugins::NetworkLocationAvailability NetworkLocationAvailabilityFor(const char *path)
+{
+    const bool drive = NetworkConXRootReadable();
+    const bool readable = drive && NetworkPathReadable(path);
+    return OmniPlugins::EvaluateNetworkLocation(path, drive, readable);
+}
+
+// ---------------------------------------------------------------------------
 // Apps, Homebrew and Emulators
 // ---------------------------------------------------------------------------
 //
@@ -7973,11 +8062,13 @@ static int MergeNewGames(Library &lib, int from, int found)
         InstalledGame &game = lib.games[i];
         const OmniPlugins::Request gameRequest = { game.packagePath };
         unsigned identity = OmniPlugins::NetworkNone;
+        // Network packages are never listed. NetISO tiles still follow the
+        // plugin switch; ConnectX extracted folders from a network library
+        // location are ordinary library entries even with the plugin off.
         if (OmniPlugins::NetworkIdentityForFolder(gameRequest, OmniPlugins::BuiltInPlugins(),
                 OmniPlugins::BuiltinPluginCount, &identity, NULL) &&
             (!game.folder ||
-             (identity == OmniPlugins::NetworkNetIso && !g_pluginSettings.enabled[OmniPlugins::PluginNetIso]) ||
-             (identity == OmniPlugins::NetworkConnectX && !g_pluginSettings.enabled[OmniPlugins::PluginConnectX])))
+             (identity == OmniPlugins::NetworkNetIso && !g_pluginSettings.enabled[OmniPlugins::PluginNetIso])))
         {
             FreeInstalledGames(&game, 1);
             continue; // no network packages, and disabled providers do not add tiles
@@ -8095,15 +8186,82 @@ static void DropDiscFromName(char *name)
 }
 
 
+// Reads an extracted network game's metadata through the same GodConvert
+// path local folder games use, so titles, title IDs and artwork match. A
+// default.xex that GodConvert cannot read (a half-copied folder, or a file
+// that is not an Xbox 360 executable) is not listed.
+static bool ReadNetworkGameMetadata(const char *folder, const char *exe,
+                                    OmniPlugins::NetworkExtractedGame *out, void *context)
+{
+    (void)context;
+    GodTitleInfo info;
+    memset(&info, 0, sizeof(info));
+    const GodResult result = GodReadExecutableFile(exe, &info);
+    if (result != GOD_OK)
+        return false;
+    memset(out, 0, sizeof(*out));
+    out->titleId = info.titleId;
+    out->contentType = info.contentType;
+    out->mediaId = info.mediaId;
+    out->discNumber = info.discNumber;
+    out->discCount = info.discCount;
+    if (info.name[0] != '\0')
+    {
+        _snprintf(out->displayName, sizeof(out->displayName), "%s", info.name);
+        out->displayName[sizeof(out->displayName) - 1] = '\0';
+    }
+    else
+    {
+        const char *slash = strrchr(folder, '\\');
+        _snprintf(out->displayName, sizeof(out->displayName), "%s", slash ? slash + 1 : folder);
+        out->displayName[sizeof(out->displayName) - 1] = '\0';
+    }
+    return true;
+}
+
 // One library folder's games into the list: its packages - a Content
 // folder's - then its extracted games' folders. How many it added.
 static int ScanLibraryFolder(Library &lib, const char *path, int depth)
 {
     int added = 0;
     const double start = ImageTimerMs();
-    if (OmniPlugins::IsConnectXPath(path) &&
-        (!g_pluginSettings.enabled[OmniPlugins::PluginConnectX] || ConnectXProbeState() != 1))
-        return 0;
+    const bool connectXPath = OmniPlugins::IsConnectXPath(path);
+    if (connectXPath)
+    {
+        // A network location is scanned like a local folder: several games,
+        // nested folders, additions and removals. An unavailable share adds
+        // nothing and never stops the local folders or NetISO.
+        if (NetworkLocationAvailabilityFor(path) != OmniPlugins::NetworkLocationAvailable)
+            return 0;
+        OmniPlugins::NetworkExtractedGame foundGames[128];
+        int unreadable = 0;
+        const int count = OmniPlugins::ScanNetworkExtractedGames(
+            path, depth, foundGames, 128, ReadNetworkGameMetadata, NULL, &unreadable);
+        int found = 0;
+        for (int i = 0; i < count && lib.count + found < MAX_INSTALLED_GAMES; ++i)
+        {
+            InstalledGame &game = lib.games[lib.count + found];
+            memset(&game, 0, sizeof(game));
+            game.titleId = foundGames[i].titleId;
+            game.contentType = foundGames[i].contentType;
+            game.folder = true;
+            game.mediaId = foundGames[i].contentType == GOD_CONTENT_XBOX_ORIGINAL ? 0 : foundGames[i].mediaId;
+            game.discNumber = foundGames[i].discNumber;
+            game.discCount = foundGames[i].discCount;
+            _snprintf(game.displayName, sizeof(game.displayName), "%s", foundGames[i].displayName);
+            game.displayName[sizeof(game.displayName) - 1] = '\0';
+            _snprintf(game.packagePath, sizeof(game.packagePath), "%s", foundGames[i].folder);
+            game.packagePath[sizeof(game.packagePath) - 1] = '\0';
+            found++;
+        }
+        if (unreadable > 0)
+            dprintf("  %s: %d unreadable network folder(s) skipped\n", path, unreadable);
+        if (found > 0)
+            added += MergeNewGames(lib, lib.count, found);
+        dprintf("[timing] scan network location %s (depth %d): folder games %.1f ms (%d games)\n",
+                path, depth, ImageTimerMs() - start, added);
+        return added;
+    }
     const OmniPlugins::Request scanRequest = { path };
     if (OmniPlugins::ClaimsNetIso(scanRequest) && !g_pluginSettings.enabled[OmniPlugins::PluginNetIso])
         return 0;
@@ -8113,7 +8271,8 @@ static int ScanLibraryFolder(Library &lib, const char *path, int depth)
     if (found > 0)
         added += MergeNewGames(lib, lib.count, found);
     const double packagesDone = ImageTimerMs();
-    found = EnumerateFolderGames(path, lib.games + lib.count, MAX_INSTALLED_GAMES - lib.count, depth, dprintf);
+    found = IsPluginNetworkFolder(path) ? 0 :
+        EnumerateFolderGames(path, lib.games + lib.count, MAX_INSTALLED_GAMES - lib.count, depth, dprintf);
     // Packages kept in folders a game (Games\Xbox 360\Halo 3\4D5307E6\...)
     // come back from the folder scan too: indie ones are named here as the
     // Content folder's are. Folder games are left as they are.
@@ -8247,6 +8406,17 @@ static void BuildLibraryFolders(const char *gamesPath)
     for (int p = 0; p < g_moreGamesPathCount; ++p)
         if (!OmniPlugins::IsConnectXPath(g_moreGamesPaths[p]))
             AddLibraryFolderPath(list, g_moreGamesPaths[p], g_libraryDepths[1 + p], LIBRARY_FOLDER_ADDED);
+
+    // Network library locations added under Settings. They are scanned even
+    // with no plugin enabled, and a missing share adds no games.
+    ReadNetworkLocations();
+    for (int n = 0; n < g_networkLocations.count; ++n)
+        AddLibraryFolderPath(list, g_networkLocations.items[n].path, g_networkLocations.items[n].depth,
+                             LIBRARY_FOLDER_NETWORK);
+    const char *networkPaths[OmniPlugins::NetworkLocationsMax];
+    for (int n = 0; n < g_networkLocations.count; ++n)
+        networkPaths[n] = g_networkLocations.items[n].path;
+    ConfigureLaunchNetworkLocations(networkPaths, g_networkLocations.count);
 
     // No need to manually add the provider's root after enabling the plugin.
     // These paths are scan-only; network shares never become install targets.
@@ -8462,6 +8632,10 @@ enum SettingsRow
     SETTINGS_ROW_UPDATES_AT_START, // don't check, check, or install: left and right
     SETTINGS_ROW_LIBRARY_FOLDER, // one of g_folderRows: A opens its menu (depth, remove)
     SETTINGS_ROW_ADD_FOLDER,   // another library folder, typed
+    SETTINGS_ROW_NETWORK_ADD,     // a network library location (ConX: or ConX:\Games)
+    SETTINGS_ROW_NETWORK_RESCAN,  // rescan one network location (arg is its index)
+    SETTINGS_ROW_NETWORK_EDIT,    // edit one network location
+    SETTINGS_ROW_NETWORK_REMOVE,  // remove one network location
     SETTINGS_ROW_SCAN_NOW,     // every folder read again
     SETTINGS_ROW_AURORA_IMPORT, // Aurora's covers, favourites, recents and folders (#68)
     SETTINGS_ROW_ADDONS_DRIVE, // which drive's Content folder arcade games, DLC and updates go to
@@ -9032,6 +9206,130 @@ static FolderPickResult PickFolder(const char *heading, const char *start, Strin
     const FolderPickResult result = PickFolderSteps(heading, start, typeHint, out, outSize);
     ReleaseDialogBackdrop();
     return result;
+}
+
+static bool PromptNetworkLocation(const char *title, const char *help, const char *initial, char *out,
+                                  size_t outSize)
+{
+    char current[OmniPlugins::NetworkLocationKeyCapacity];
+    _snprintf(current, sizeof(current), "%s", initial ? initial : "ConX:\\Games");
+    current[sizeof(current) - 1] = '\0';
+    WCHAR wide[OmniPlugins::NetworkLocationKeyCapacity];
+    NarrowToWide(current, wide, OmniPlugins::NetworkLocationKeyCapacity);
+    WCHAR wideTitle[64], wideHelp[192];
+    NarrowToWide(title, wideTitle, 64);
+    NarrowToWide(help, wideHelp, 192);
+    std::string typed;
+    if (OpenKeyboardToString(XUSER_INDEX_ANY, &typed, wideTitle, wideHelp, wide) != ERROR_SUCCESS)
+        return false;
+    TrimInPlace(typed);
+    _snprintf(out, outSize, "%s", typed.c_str());
+    out[outSize - 1] = '\0';
+    return true;
+}
+
+static void AddNetworkLocationUI(Library &lib, const char *gamesPath, SettingsOutcome &outcome)
+{
+    ReadNetworkLocations();
+    if (g_networkLocations.count >= OmniPlugins::NetworkLocationsMax)
+    {
+        ShowMessageUI("Network locations full", "Remove a network location before adding another.", NULL);
+        return;
+    }
+    char typed[OmniPlugins::NetworkLocationKeyCapacity];
+    if (!PromptNetworkLocation("Add network location",
+            "Mounted ConnectX path: ConX: or a folder such as ConX:\\Games. The share must already be mounted by a ConnectX host.",
+            "ConX:\\Games", typed, sizeof(typed)))
+        return;
+    OmniPlugins::NetworkLocation location;
+    if (!OmniPlugins::ParseNetworkLocationValue(typed, &location))
+    {
+        ShowMessageUI("Not a network path",
+            "Enter ConX: or a folder on the mounted share, for example ConX:\\Games.", typed);
+        return;
+    }
+    if (OmniPlugins::FindNetworkLocation(g_networkLocations, location.path))
+    {
+        ShowMessageUI("Already added", "That network location is already in the list.", location.path);
+        return;
+    }
+    OmniPlugins::NetworkLocations next = g_networkLocations;
+    if (!OmniPlugins::AddNetworkLocation(next, location.path, location.depth) || !SaveNetworkLocations(next))
+    {
+        ShowMessageUI("Not saved", "Could not write settings.txt.", location.path);
+        return;
+    }
+    dprintf("Network location %s added\n", location.path);
+    const OmniPlugins::NetworkLocationAvailability availability = NetworkLocationAvailabilityFor(location.path);
+    if (availability == OmniPlugins::NetworkLocationAvailable)
+        RescanFolders(lib, gamesPath, outcome);
+    else
+        ShowMessageUI("Network location added", OmniPlugins::NetworkLocationReason(availability), location.path);
+}
+
+static void EditNetworkLocationUI(int index, Library &lib, const char *gamesPath, SettingsOutcome &outcome)
+{
+    ReadNetworkLocations();
+    if (index < 0 || index >= g_networkLocations.count)
+        return;
+    char oldPath[OmniPlugins::NetworkLocationKeyCapacity];
+    _snprintf(oldPath, sizeof(oldPath), "%s", g_networkLocations.items[index].path);
+    oldPath[sizeof(oldPath) - 1] = '\0';
+    const int depth = g_networkLocations.items[index].depth;
+    char typed[OmniPlugins::NetworkLocationKeyCapacity];
+    if (!PromptNetworkLocation("Change network location",
+            "Mounted ConnectX path: ConX: or a folder such as ConX:\\Games.",
+            oldPath, typed, sizeof(typed)))
+        return;
+    OmniPlugins::NetworkLocation location;
+    if (!OmniPlugins::ParseNetworkLocationValue(typed, &location))
+    {
+        ShowMessageUI("Not a network path",
+            "Enter ConX: or a folder on the mounted share, for example ConX:\\Games.", typed);
+        return;
+    }
+    if (OmniPlugins::SameNetworkLocation(location.path, oldPath))
+        return; // unchanged
+    for (int i = 0; i < g_networkLocations.count; ++i)
+        if (i != index && OmniPlugins::SameNetworkLocation(location.path, g_networkLocations.items[i].path))
+        {
+            ShowMessageUI("Already added", "That network location is already in the list.", location.path);
+            return;
+        }
+    OmniPlugins::NetworkLocations next;
+    for (int i = 0; i < g_networkLocations.count; ++i)
+    {
+        const char *path = i == index ? location.path : g_networkLocations.items[i].path;
+        const int itemDepth = i == index ? depth : g_networkLocations.items[i].depth;
+        if (!OmniPlugins::AddNetworkLocation(next, path, itemDepth))
+            return;
+    }
+    if (!SaveNetworkLocations(next))
+    {
+        ShowMessageUI("Not saved", "Could not write settings.txt.", location.path);
+        return;
+    }
+    dprintf("Network location %s is now %s\n", oldPath, location.path);
+    RescanFolders(lib, gamesPath, outcome);
+}
+
+static void RemoveNetworkLocationUI(int index, Library &lib, const char *gamesPath, SettingsOutcome &outcome)
+{
+    ReadNetworkLocations();
+    if (index < 0 || index >= g_networkLocations.count)
+        return;
+    char removed[OmniPlugins::NetworkLocationKeyCapacity];
+    _snprintf(removed, sizeof(removed), "%s", g_networkLocations.items[index].path);
+    removed[sizeof(removed) - 1] = '\0';
+    OmniPlugins::NetworkLocations next = g_networkLocations;
+    OmniPlugins::RemoveNetworkLocation(next, index);
+    if (!SaveNetworkLocations(next))
+    {
+        ShowMessageUI("Not saved", "Could not write settings.txt.", removed);
+        return;
+    }
+    dprintf("Network location %s removed\n", removed);
+    RescanFolders(lib, gamesPath, outcome);
 }
 
 static void AddLibraryFolder(Library &lib, const char *gamesPath, SettingsOutcome &outcome)
@@ -18899,7 +19197,7 @@ static int SteamGridChoices(const char *shown, SteamGridArt kind, char (*urls)[S
 // folders under a heading with Add folder and Change install folder, then
 // one line a setting. Rebuilt whenever something may have changed it, rather
 // than every frame - each rebuild reads the keys file.
-#define MAX_SETTINGS_ROWS (12 + MAX_FOLDER_ROWS)
+#define MAX_SETTINGS_ROWS (16 + MAX_FOLDER_ROWS + OmniPlugins::NetworkLocationsMax)
 #define SETTINGS_MIDDOT "  \xC2\xB7  "
 
 struct SettingsPage
@@ -18915,6 +19213,9 @@ struct SettingsPage
     char subtitle[128];                        // under the section's name, or empty
     char folderStatus[MAX_FOLDER_ROWS][96];
     char folderHelp[MAX_FOLDER_ROWS][128];
+    char networkLabel[OmniPlugins::NetworkLocationsMax][OmniPlugins::NetworkLocationKeyCapacity];
+    char networkStatus[OmniPlugins::NetworkLocationsMax][192];
+    char networkHelp[OmniPlugins::NetworkLocationsMax][192];
     char keysStatus[64];
     char helperStatus[96];
     int helperShown;     // the PcHelperStatus helperStatus was made from, and
@@ -19382,6 +19683,47 @@ static void BuildSettingsPage(SettingsPage &page, const Library &lib, const char
         AddSettingsControl(page, SETTINGS_CONTROL_CHECK, Tr(STR_AUTOSCAN), SETTINGS_ROW_AUTOSCAN,
                            Tr(STR_AUTOSCAN_HELP));
         page.rows[page.count - 1].controls[2].on = AutoScanOn();
+        // Network library locations: ConX: mounts added by hand, listed
+        // beside local folders. Each row says whether the share is usable
+        // and can be rescanned, edited or removed. When no host has mounted
+        // ConX:, the plain-words line says what is missing and what to do.
+        AddSettingsRow(page, SETTINGS_VIEW_HEADING, "Network locations");
+        AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Add network location", SETTINGS_ROW_NETWORK_ADD,
+                           "Add a mounted ConnectX path, for example ConX: or ConX:\\Games.");
+        if (!NetworkConXRootReadable())
+        {
+            SettingsRowView &hostRow = AddSettingsRow(page, SETTINGS_VIEW_LINE, "ConnectX host");
+            hostRow.status = OmniPlugins::NetworkHostMissingMessage();
+        }
+        ReadNetworkLocations();
+        for (int n = 0; n < g_networkLocations.count; ++n)
+        {
+            const OmniPlugins::NetworkLocation &location = g_networkLocations.items[n];
+            const OmniPlugins::NetworkLocationAvailability availability = NetworkLocationAvailabilityFor(location.path);
+            _snprintf(page.networkLabel[n], sizeof(page.networkLabel[n]), "%s", location.path);
+            page.networkLabel[n][sizeof(page.networkLabel[n]) - 1] = '\0';
+            if (availability == OmniPlugins::NetworkLocationAvailable)
+                _snprintf(page.networkStatus[n], sizeof(page.networkStatus[n]), "Connected");
+            else
+                _snprintf(page.networkStatus[n], sizeof(page.networkStatus[n]), "%s",
+                          OmniPlugins::NetworkLocationReason(availability));
+            page.networkStatus[n][sizeof(page.networkStatus[n]) - 1] = '\0';
+            _snprintf(page.networkHelp[n], sizeof(page.networkHelp[n]),
+                      "Network location. Extracted games here appear in the library beside local games.");
+            page.networkHelp[n][sizeof(page.networkHelp[n]) - 1] = '\0';
+            SettingsRowView &netRow = AddSettingsRow(page, SETTINGS_VIEW_LINE, page.networkLabel[n]);
+            netRow.status = page.networkStatus[n];
+            netRow.help = page.networkHelp[n];
+            netRow.missing = availability != OmniPlugins::NetworkLocationAvailable;
+            page.args[page.count - 1] = n;
+            AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Rescan", SETTINGS_ROW_NETWORK_RESCAN,
+                               "Read this network location again for added or removed games.");
+            AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Edit", SETTINGS_ROW_NETWORK_EDIT,
+                               "Change the path of this network location.");
+            AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Remove", SETTINGS_ROW_NETWORK_REMOVE,
+                               "Stop scanning this network location. Nothing on the share is deleted.");
+        }
+
         // Aurora's library, brought over - only where there's an Aurora.
         if (AuroraThere())
         {
@@ -20120,8 +20462,11 @@ static void BuildSettingsPage(SettingsPage &page, const Library &lib, const char
                 char root[MAX_TEXT_LENGTH];
                 ConnectXLibraryRoot(root, sizeof(root));
                 const int state = ConnectXProbeState();
-                _snprintf(connectStatus, sizeof(connectStatus), "%s: %s", root, state == 1 ? "Mounted" :
-                          state == 0 ? "Not mounted / offline" : "Checking");
+                if (!NetworkConXRootReadable())
+                    _snprintf(connectStatus, sizeof(connectStatus), "%s", OmniPlugins::NetworkHostMissingMessage());
+                else
+                    _snprintf(connectStatus, sizeof(connectStatus), "%s: %s", root, state == 1 ? "Mounted" :
+                              state == 0 ? "Not mounted / offline" : "Checking");
                 connectStatus[sizeof(connectStatus) - 1] = '\0';
                 row.status = connectStatus;
                 AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Connect", SETTINGS_ROW_CONNECTX_CONNECT,
@@ -20770,6 +21115,14 @@ static SettingsOutcome RunSettingsRow(SettingsRow row, int arg, Library &lib, ch
     }
     case SETTINGS_ROW_LIBRARY_FOLDER: FolderRowMenu(arg, lib, gamesPath, outcome); break;
     case SETTINGS_ROW_ADD_FOLDER:   AddLibraryFolder(lib, gamesPath, outcome); break;
+    case SETTINGS_ROW_NETWORK_ADD:  AddNetworkLocationUI(lib, gamesPath, outcome); break;
+    case SETTINGS_ROW_NETWORK_RESCAN:
+        ReadNetworkLocations();
+        if (arg >= 0 && arg < g_networkLocations.count)
+            RescanFolders(lib, gamesPath, outcome);
+        break;
+    case SETTINGS_ROW_NETWORK_EDIT: EditNetworkLocationUI(arg, lib, gamesPath, outcome); break;
+    case SETTINGS_ROW_NETWORK_REMOVE: RemoveNetworkLocationUI(arg, lib, gamesPath, outcome); break;
     case SETTINGS_ROW_SOUNDS:       ToggleUiSounds(); break;
     case SETTINGS_ROW_MUSIC:        ToggleMusic(); break;
     case SETTINGS_ROW_MUSIC_TRACK:  PickMusic(); break;
@@ -24436,7 +24789,8 @@ static void PlayLibraryGame(const InstalledGame &listed)
     const char *pluginBlocked = PluginLaunchBlockReason(game);
     if (pluginBlocked)
     {
-        ShowMessageUI("Plugin launch blocked", pluginBlocked, NULL);
+        ShowMessageUI(IsPluginNetworkGame(game) ? "Network game unavailable" : "Plugin launch blocked",
+                      pluginBlocked, NULL);
         return;
     }
     if (!IsPluginManagedGame(game) && !ConfirmTrainerLaunch(game))

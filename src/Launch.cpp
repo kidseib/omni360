@@ -20,6 +20,7 @@ DESCRIPTION : Starting games and other apps. See Launch.h.
 #include "FolderGames.h"   // FolderGameExecutable: a port's own .xex, issue #124
 #include "../plugins/PluginRegistry.h" // source-level launch extensions
 #include "../plugins/connectx/ConnectXConnection.h" // ConnectX settings and state
+#include "../plugins/connectx/NetworkLibrary.h" // network library locations and plain reasons
 
 // NTSTATUSes, which xtl.h doesn't define.
 extern "C" LONG XexGetModuleHandle(PSZ moduleName, PHANDLE outHandle);
@@ -217,6 +218,97 @@ void ConfigureLaunchPlugins(const OmniPlugins::PluginState &state, const char *c
 {
     g_pluginState = state;
     ConfigureConnectXProbe(state.enabled[OmniPlugins::PluginConnectX], connectXRoot);
+}
+
+// Settings-owned ConX: library locations. A game in one of these is an
+// ordinary library entry: its launch does not depend on the ConnectX plugin
+// switch, and its availability is checked against the live ConX: mount.
+static OmniPlugins::NetworkLocations g_networkLocations;
+
+void ConfigureLaunchNetworkLocations(const char *const *paths, int count)
+{
+    OmniPlugins::NetworkLocations next;
+    for (int i = 0; paths && i < count && i < OmniPlugins::NetworkLocationsMax; ++i)
+        OmniPlugins::AddNetworkLocation(next, paths[i], OmniPlugins::NetworkLocationDefaultDepth);
+    g_networkLocations = next;
+}
+
+static bool IsAddedNetworkLocationFolder(const char *folder)
+{
+    if (!folder)
+        return false;
+    for (int i = 0; i < g_networkLocations.count; ++i)
+    {
+        const char *root = g_networkLocations.items[i].path;
+        const size_t len = strlen(root);
+        if (_strnicmp(folder, root, len) == 0 &&
+            (folder[len] == '\0' || folder[len] == '\\'))
+            return true;
+    }
+    return false;
+}
+
+static bool LaunchNetworkRootReadable()
+{
+    WIN32_FIND_DATAA found;
+    HANDLE find = FindFirstFileA("ConX:\\*", &found);
+    if (find != INVALID_HANDLE_VALUE)
+    {
+        FindClose(find);
+        return true;
+    }
+    const DWORD attributes = GetFileAttributesA("ConX:\\");
+    return attributes != (DWORD)-1 && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
+static bool LaunchNetworkFolderReadable(const char *folder)
+{
+    char normal[OmniPlugins::NetworkLocationKeyCapacity];
+    if (!OmniPlugins::NormaliseNetworkLocation(folder, normal, sizeof(normal)))
+        return false;
+    char pattern[OmniPlugins::NetworkLocationKeyCapacity + 8];
+    _snprintf(pattern, sizeof(pattern), "%s\\*", normal);
+    pattern[sizeof(pattern) - 1] = '\0';
+    WIN32_FIND_DATAA found;
+    HANDLE find = FindFirstFileA(pattern, &found);
+    if (find == INVALID_HANDLE_VALUE)
+        return false;
+    FindClose(find);
+    return true;
+}
+
+static OmniPlugins::LaunchPlan PrepareNetworkLocationLaunch(const char *folder)
+{
+    OmniPlugins::LaunchPlan plan = OmniPlugins::EmptyPlan();
+    plan.provider = "connectx";
+    plan.networkIdentity = OmniPlugins::NetworkConnectX;
+    if (!OmniPlugins::IsConnectXGameFolder(folder))
+    {
+        plan.action = OmniPlugins::BlockLaunch;
+        plan.reason = "This network game folder is not valid.";
+        return plan;
+    }
+    const bool drive = LaunchNetworkRootReadable();
+    const bool readable = drive && LaunchNetworkFolderReadable(folder);
+    const OmniPlugins::NetworkLocationAvailability availability =
+        OmniPlugins::EvaluateNetworkLocation(folder, drive, readable);
+    if (availability != OmniPlugins::NetworkLocationAvailable)
+    {
+        plan.action = OmniPlugins::BlockLaunch;
+        plan.offline = true;
+        plan.reason = OmniPlugins::NetworkLocationReason(availability);
+        return plan;
+    }
+    char exe[OmniPlugins::PathCapacity];
+    if (!OmniPlugins::NetworkGameExecutable(folder, exe, sizeof(exe)) || !IsFile(exe))
+    {
+        plan.action = OmniPlugins::BlockLaunch;
+        plan.reason = "Network game is unavailable: default.xex is missing from the share.";
+        return plan;
+    }
+    plan.action = OmniPlugins::LaunchDefaultXex;
+    strcpy(plan.executable, exe);
+    return plan;
 }
 
 // The NetISO PC server's private address, from settings.txt's "netiso-pc: ".
@@ -719,6 +811,8 @@ bool PluginGameOffline(const InstalledGame &game)
 {
     if (!game.folder)
         return false;
+    if (IsAddedNetworkLocationFolder(game.packagePath))
+        return PrepareNetworkLocationLaunch(game.packagePath).action != OmniPlugins::LaunchDefaultXex;
     const OmniPlugins::PluginDescriptor *d = PluginForFolder(game.packagePath);
     if (!d || d->networkIdentity == OmniPlugins::NetworkNone)
         return false;
@@ -730,6 +824,8 @@ static OmniPlugins::LaunchPlan PreparePluginLaunch(const InstalledGame &game)
     if (!game.folder)
         return IsPluginNetworkFolder(game.packagePath) ?
             OmniPlugins::BlockedPlan(0, "Network shares support folder games only.") : OmniPlugins::EmptyPlan();
+    if (IsAddedNetworkLocationFolder(game.packagePath))
+        return PrepareNetworkLocationLaunch(game.packagePath);
     const OmniPlugins::Request request = { game.packagePath };
     const OmniPlugins::Services services = PluginServices();
     return OmniPlugins::ResolveBuiltInLaunch(request, services, g_pluginState);
@@ -765,6 +861,8 @@ static OmniPlugins::LaunchPlan PreparePathPluginLaunch(const char *file)
     if (!ParentFolderOfFile(file, folder, sizeof(folder)))
         return IsPluginNetworkFolder(file) ?
             OmniPlugins::BlockedPlan(0, "Invalid network game path.") : OmniPlugins::EmptyPlan();
+    if (IsAddedNetworkLocationFolder(folder))
+        return PrepareNetworkLocationLaunch(folder);
     const OmniPlugins::Request request = { folder };
     const OmniPlugins::Services services = PluginServices();
     return OmniPlugins::ResolveBuiltInLaunch(request, services, g_pluginState);
