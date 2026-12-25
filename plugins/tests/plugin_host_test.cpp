@@ -232,7 +232,7 @@ int main()
     assert(AddPlugin(two, "connectx", "ConnectX", "Test", "1.0.0") == 1);
     assert(FindPlugin(two, "connectx") == 1 && FindPlugin(two, "missing") < 0);
     assert(!ValidPluginId("Bad Id"));
-    assert(!AddPlugin(two, "Bad Id"));
+    assert(AddPlugin(two, "Bad Id") < 0);
     assert(strcmp(two.plugins[0].id, two.plugins[1].id) != 0);
 
     // Local copy wins over a network tile of the same release.
