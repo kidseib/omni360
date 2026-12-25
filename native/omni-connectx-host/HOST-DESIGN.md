@@ -1,9 +1,14 @@
 # HOST-DESIGN — `OmniConnectXHost.xex` (revised after pass 5)
 
 Status: BUILT (VS2010 + XDK 2.0.21256.3, 0 warnings, 0 errors, 32768 bytes,
-SHA256 `8385d238f5e910747ac8e48d2d0647c5cdf2cb3196fa5d08b21f77a352b67e5b`). Not yet run on a
-console. Read with `FINDINGS.md` pass 4 and pass 6 (pass 5 section), `INSTALL.md`,
-`TEST-ON-XBOX.md`.
+SHA256 `cf94e4365c3789c4d18c925fe660957f1956d334bc071e5ec3861f9271bf6134`, pass 20 boot-safe
+entry). Not yet run on a console. Read with `FINDINGS.md` pass 4 and pass 6 (pass 5 section),
+`INSTALL.md`, `TEST-ON-XBOX.md`.
+
+Pass 20 note: the first host build stopped Josh's console at boot. The rebuilt host entry
+(`DllMain`) only inits the channel, writes one line to `Hdd1:\OmniConnectXHost.log` and
+returns `TRUE`. The worker thread, INI read and `connectx.xex` load happen only when Omni
+calls export 1 (`OmniCxGetChannel`). Channel layout, export 1 and result codes are unchanged.
 
 ## 1. The simpler truth
 `connectx.xex` installs **its own** callback table (RVA 0x27A10) and takes **no** host callbacks.
@@ -23,10 +28,14 @@ Consequences:
   except through its export ordinal 23 `SmbStartup`.
 
 ## 2. What the host does
-1. **Boot** (DashLaunch `[Plugins]`, `XexLoadImage(path, 8, 0, NULL)`): read INI for
-   `Module=<connectx.xex path>` (default `Hdd1:\Plugins\connectx.xex`), start the worker thread,
-   load the module, resolve ordinal 23. Nothing else at boot: no config change, no link, no
-   `SmbStartup` call (so the module cannot read an old config before Omni connects).
+1. **Boot** (DashLaunch `[Plugins]`, `XexLoadImage(path, 8, 0, NULL)`, line
+   `plugin3 = Hdd:\Plugins\OmniConnectXHost.xex`; DashLaunch uses `Hdd:`, not `Hdd1:`): the
+   entry only zeroes the channel, sets version/state, writes one log line to
+   `Hdd1:\OmniConnectXHost.log` and returns `TRUE`. No thread, no INI read, no module load, no
+   config change, no link, no `SmbStartup` call at boot.
+   On the **first channel call** (Omni calls export 1 `OmniCxGetChannel`): start the worker
+   thread; the worker reads the INI for `Module=<connectx.xex path>` (default
+   `Hdd1:\Plugins\connectx.xex`), loads the module and resolves ordinal 23.
 2. **Connect** (request on the channel):
    - validate fields (server <= 15, share <= 127, user <= 63, pass <= 14, ASCII, no TAB);
      uppercase a-z in the computer name;

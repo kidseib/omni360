@@ -3,9 +3,24 @@
 // Built with VS2010 + Xbox 360 XDK 2.0.21256.3 as a DLL-style XEX (DllMain entry),
 // loaded by DashLaunch with XexLoadImage(path, 8, 0, NULL) from launch.ini [Plugins].
 //
+// BOOT-SAFETY RULE (pass 6, after the black screen at boot on Josh's console):
+//   The DashLaunch plugin entry runs inside DashLaunch's boot-time plugin load, before
+//   the dash exists. Nothing at load may block, spin, loop, wait, load another module,
+//   or touch the network redirector.
+//   DllMain does only: zero/init the channel page, one bounded log line, return TRUE.
+//   No thread, no INI read, no XexLoadImage, no SmbStartup, no config, no link at boot.
+//   All of that happens only AFTER Omni calls export 1 (OmniCxGetChannel) and then on
+//   the worker thread it starts. Every loop in this file is bounded (the worker's poll
+//   loop is a sleeping loop on a thread that exists only after Omni calls the export).
+//
+// Diagnostic log: Hdd1:\OmniConnectXHost.log (device path \Device\Harddisk0\Partition1\
+// OmniConnectXHost.log). One open/write/close per line (so each line is flushed), no CRT
+// buffering, file size bounded to 0x8000 bytes (rolled over when full). No usernames,
+// passwords, computer names or share names are ever logged.
+//
 // What this host does (proven against Aurora 0x2B6D60 and the connectx module, FINDINGS pass 5):
 //   1. Read its own INI (Hdd1:\OmniConnectXHost.ini) for Module=<path to connectx.xex>.
-//   2. On Connect from Omni (shared-memory channel):
+//   2. On Connect from Omni (shared channel page):
 //        - save the current SMB user setting (category 3, index 0x10, 0x100 bytes) in RAM
 //        - build the module's config string "<Computer>\<Share>\t<Username>\t<Password>\t"
 //          (single-byte ANSI, TAB separators, trailing TAB) and write it with
@@ -24,6 +39,7 @@
 // the next connect -> disconnect (or a restore).
 #include <xtl.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 #include "OmniCxChannel.h"
@@ -60,6 +76,8 @@ extern "C" {
 #define CX_PROBE_SYSTEM     "\\??\\ConnX:\\Xbox360\\System"
 #define CX_PROBE_ROOT       "\\??\\ConnX:\\*"
 #define CX_DEFAULT_MODULE   "\\Device\\Harddisk0\\Partition1\\Plugins\\connectx.xex"
+#define CX_LOG_PATH         "\\Device\\Harddisk0\\Partition1\\OmniConnectXHost.log"
+#define CX_LOG_MAX          0x8000u   // bounded log size: roll over when reached
 
 typedef HRESULT (*PFN_SmbStartup)(void);
 
@@ -68,6 +86,7 @@ static PFN_SmbStartup g_pSmbStartup = NULL;
 static uint32_t       g_moduleError = 0;
 static OmniCxChannel  g_channel;
 static OmniCxChannel *g_chan = NULL;
+static volatile LONG  g_threadStarted = 0;
 static uint8_t        g_savedConfig[CX_CONFIG_SIZE];
 static bool           g_haveSaved = false;
 static bool           g_configWritten = false;
@@ -75,6 +94,7 @@ static bool           g_linkCreated = false;
 static bool           g_iniFound = false;
 static char           g_iniPath[260] = "";
 static char           g_modulePath[260] = CX_DEFAULT_MODULE;
+static DWORD WINAPI   HostThread(LPVOID);
 
 static void WipeBuffer(void *p, size_t n)
 {
@@ -88,6 +108,44 @@ static void CopyText(char *dst, size_t cap, const char *src)
     size_t i = 0;
     if (src) { for (; src[i] && i + 1 < cap; i++) dst[i] = src[i]; }
     dst[i] = 0;
+}
+
+// ---------------------------------------------------------------------------
+// Diagnostic log. BOOT-SAFE: one CreateFileA/WriteFile/CloseHandle, no loop,
+// no retry, no CRT stream, local HDD only. Each call writes one complete line
+// and closes the handle, so a hang after this line shows the last step reached.
+// Never pass credentials to this function.
+// ---------------------------------------------------------------------------
+static void LogLine(const char *fmt, ...)
+{
+    char msg[192];
+    va_list ap;
+    va_start(ap, fmt);
+    _vsnprintf(msg, sizeof(msg) - 1, fmt, ap);
+    va_end(ap);
+    msg[sizeof(msg) - 1] = 0;
+
+    char line[224];
+    int n = _snprintf(line, sizeof(line) - 3, "[%lu] %s", (unsigned long)GetTickCount(), msg);
+    if (n < 0) n = (int)sizeof(line) - 3;
+    if (n > (int)sizeof(line) - 3) n = (int)sizeof(line) - 3;
+    line[n++] = '\r';
+    line[n++] = '\n';
+    line[n] = 0;
+
+    HANDLE h = CreateFileA(CX_LOG_PATH, GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    DWORD sz = GetFileSize(h, NULL);
+    if (sz == INVALID_FILE_SIZE || sz > CX_LOG_MAX) {
+        SetFilePointer(h, 0, NULL, FILE_BEGIN);
+        SetEndOfFile(h);
+    } else {
+        SetFilePointer(h, 0, NULL, FILE_END);
+    }
+    DWORD wrote = 0;
+    WriteFile(h, line, (DWORD)n, &wrote, NULL);
+    CloseHandle(h);
 }
 
 static void SetStatus(uint32_t st, uint32_t res, const wchar_t *msg)
@@ -206,7 +264,7 @@ static void ReadIni(void)
 }
 
 // ---------------------------------------------------------------------------
-// Module and config
+// Module and config. Only called from the worker thread, never from DllMain.
 // ---------------------------------------------------------------------------
 static bool LoadConnectX(void)
 {
@@ -484,22 +542,26 @@ static void DoDisconnect(void)
 }
 
 // ---------------------------------------------------------------------------
-// Host thread
+// Worker thread. Started ONLY from OmniCxGetChannel (when Omni calls export 1),
+// never from DllMain, so nothing here can run during the console boot.
 // ---------------------------------------------------------------------------
 static DWORD WINAPI HostThread(LPVOID)
 {
     g_chan = &g_channel;
-    ZeroMemory(g_chan, sizeof(OmniCxChannel));
-    g_chan->version = OMNI_CX_CHANNEL_VERSION;
-    g_chan->state = OCX_IDLE;
-    g_chan->lastResult = OCX_OK;
+    LogLine("worker thread started (started by Omni channel call)");
+    SetStatus(OCX_STARTING, OCX_OK, L"Starting: loading the ConnectX module");
 
     ReadIni();
+    if (g_iniFound) LogLine("INI found: %s", g_iniPath);
+    else            LogLine("INI not found; using default module path");
+    LogLine("module path: %s", g_modulePath);
     ZeroMemory(g_savedConfig, sizeof g_savedConfig);
 
     if (LoadConnectX()) {
+        LogLine("module load ok; SmbStartup ordinal 23 resolved");
         SetStatus(OCX_IDLE, OCX_OK, L"Ready. ConnectX module loaded");
     } else {
+        LogLine("module load FAILED ntstatus=0x%08X", (unsigned)g_moduleError);
         wchar_t text[160];
         _snwprintf(text, 159, L"connectx.xex was not found or could not be loaded (module error 0x%08X). Check Module= in OmniConnectXHost.ini",
                    (unsigned)g_moduleError);
@@ -515,6 +577,7 @@ static DWORD WINAPI HostThread(LPVOID)
         if (seq == seen) continue;
         seen = seq;
         uint32_t op = g_chan->reqOp;
+        LogLine("request op=%u start", (unsigned)op);
         switch (op) {
         case OCX_OP_CONNECT:    DoConnect(); break;
         case OCX_OP_DISCONNECT: DoDisconnect(); break;
@@ -525,6 +588,9 @@ static DWORD WINAPI HostThread(LPVOID)
         WipeBuffer(g_chan->pass, sizeof(g_chan->pass));
         g_chan->passLen = 0;
         InterlockedExchange((volatile LONG *)&g_chan->rspSeq, (LONG)seen);
+        LogLine("request op=%u done state=%u res=0x%08X detail=0x%08X",
+                (unsigned)op, (unsigned)g_chan->state,
+                (unsigned)g_chan->lastResult, (unsigned)g_chan->lastDetail);
     }
 }
 
@@ -532,21 +598,37 @@ static DWORD WINAPI HostThread(LPVOID)
 // XexGetModuleHandle("OmniConnectXHost.xex", &h) and this function with
 // XexGetProcedureAddress(h, 1, &fn), then uses the returned page as its channel.
 // The page lives in this system module's memory; no file, no named section.
+// The first call starts the worker thread (this is the "after Omni calls the channel"
+// trigger; the worker is never started at boot).
 extern "C" OmniCxChannel *OmniCxGetChannel(void)
 {
+    if (InterlockedExchange(&g_threadStarted, 1) == 0) {
+        LogLine("Omni called OmniCxGetChannel; starting worker thread");
+        DWORD tid = 0;
+        HANDLE h = CreateThread(NULL, 0, HostThread, NULL, 0, &tid);
+        if (h) CloseHandle(h);
+        else {
+            LogLine("worker thread create FAILED");
+            SetStatus(OCX_FAILED, OCX_ERR_STARTUP, L"The host could not start its worker thread");
+        }
+    }
     return &g_channel;
 }
 
 // XEX entry point (DLL-style XEX, called by the CRT with DLL_PROCESS_ATTACH).
+// BOOT-SAFETY RULE: this runs inside DashLaunch's boot-time plugin load. It must do a
+// minimal init and return immediately. No thread, no INI read, no XexLoadImage, no
+// SmbStartup, no config, no link, no loop, no wait. The single LogLine is the bounded
+// diagnostic line that proves the entry was reached (one file open/write/close on the
+// local HDD, no retry, no network).
 BOOL WINAPI DllMain(HANDLE, DWORD reason, LPVOID)
 {
     if (reason == DLL_PROCESS_ATTACH) {
         ZeroMemory(&g_channel, sizeof(g_channel));
-        g_channel.version = OMNI_CX_CHANNEL_VERSION;
-        g_channel.state = OCX_IDLE;
         g_chan = &g_channel;
-        HANDLE h = CreateThread(NULL, 0, HostThread, NULL, 0, NULL);
-        if (h) CloseHandle(h);
+        g_channel.version = OMNI_CX_CHANNEL_VERSION;
+        SetStatus(OCX_IDLE, OCX_OK, L"Host loaded. Waiting for Omni");
+        LogLine("entry reached (DLL_PROCESS_ATTACH); boot path does init and log only; no thread, no INI, no module load");
     }
     return TRUE;
 }

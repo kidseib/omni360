@@ -1,3 +1,63 @@
+## Pass 20 — boot-safe host and `Hdd:` plugin path (no Omni code change; physical Xbox boot test required)
+
+Status: docs and host source only. No Omni source changed, so version string stays
+`0.44.0-plugin-preview.8` and the Omni XEX is unchanged (`Omni360.xex`, 22,466,560 bytes,
+SHA256 `C42D78C4B67A695A4B40A8B600D0834857695BFBB23B6CA05D9204DE01437913`, built from commit
+`9b65a95`).
+
+What changed:
+- **Boot-safe host.** Josh's console black-screened at boot with the first host plugin line.
+  The host was rebuilt: `DllMain` only inits the channel, writes one log line and returns
+  `TRUE`. No thread, no INI read, no module load, no config write at boot. The worker thread
+  and the `connectx.xex` load happen only when Omni calls export 1 (`OmniCxGetChannel`).
+  Channel layout, export 1 and result codes are unchanged, so Omni needs no change.
+  New host: 32768 bytes, SHA256
+  `cf94e4365c3789c4d18c925fe660957f1956d334bc071e5ec3861f9271bf6134`.
+- **Log.** The host writes step lines to `Hdd1:\OmniConnectXHost.log` (ASCII, one line per
+  step, no credentials). After the first boot with the host loaded it holds one `entry
+  reached ...` line. The `Omni called OmniCxGetChannel; starting worker thread` line appears
+  only after Omni opens its ConnectX screen.
+- **Docs bug fixed.** DashLaunch recognises `Hdd:`, not `Hdd1:`. A `plugin3 =
+  Hdd1:\Plugins\OmniConnectXHost.xex` line is skipped silently. Every doc, INI example and
+  test step now uses `plugin3 = Hdd:\Plugins\OmniConnectXHost.xex`. File paths read by our
+  own code (for example `Hdd1:\OmniConnectXHost.ini`) keep `Hdd1:`.
+- **`launch.ini` must be plain ASCII.** DashLaunch rejects a UTF-16 file.
+- **USB recovery.** A `launch.ini` at the root of a FAT32 USB stick is read before the HDD
+  one. It is the recovery path when a plugin line stops the boot. A `.bak` file is never read
+  by DashLaunch.
+
+### Pass 20 boot test order on the Xbox
+
+Do these in order. Make the recovery stick before you add the plugin line.
+
+1. **Recovery USB first.** Format a USB stick as FAT32. Copy your current working
+   `launch.ini` (with no host plugin line) to the root of the stick as `launch.ini`. Check it
+   is plain ASCII. Insert the stick, reboot, and confirm the console reaches the dash.
+   Keep the stick ready.
+2. **File on the HDD.** Copy the new `OmniConnectXHost.xex` to
+   `Hdd1:\Plugins\OmniConnectXHost.xex` and verify SHA256
+   `cf94e4365c3789c4d18c925fe660957f1956d334bc071e5ec3861f9271bf6134`. Make sure
+   `Hdd1:\OmniConnectXHost.ini` holds `[OmniConnectX]` and
+   `Module=Hdd1:\Plugins\connectx.xex`.
+3. **Edit `launch.ini`.** Back it up as `launch.ini.bak` for yourself (DashLaunch never reads
+   a `.bak`). Check the file is plain ASCII, not UTF-16. In `[Plugins]` add one line in a
+   free slot:
+   `plugin3 = Hdd:\Plugins\OmniConnectXHost.xex`
+   (use `Hdd:`, not `Hdd1:`). Do not change any other setting.
+4. **Reboot.** The console must reach the dash as before, with no dialog and no wait. If it
+   hangs, power off, insert the recovery USB stick, boot to the dash, remove the plugin line
+   from the HDD `launch.ini`, save as plain ASCII, reboot without the stick, and report it.
+5. **Check the log.** Open `Hdd1:\OmniConnectXHost.log`. Expect one line like
+   `[ticks] entry reached (DLL_PROCESS_ATTACH); boot path does init and log only; no thread,
+   no INI, no module load`. No worker line yet.
+6. **Then Omni.** Launch your existing preview.8 `Omni360.xex` and open Settings → Plugins →
+   Network games (ConnectX). This first channel call starts the host worker. The row must
+   show `Host: Ready. ConnectX module loaded`. The log now also shows `Omni called
+   OmniCxGetChannel; starting worker thread`, the INI path, the module path and `module load
+   ok...`.
+7. **Continue with the pass 19 steps below** (Connect, network location, launch from `ConnX:`,
+   Disconnect). Report the console/exploit version and exact messages. Redact passwords.
+
 ## Pass 19 candidate — OmniConnectXHost boot host client and ConnX: mount (physical Xbox tests still required)
 
 Status: source built after pass 19. Version string: `0.44.0-plugin-preview.8`.
@@ -50,7 +110,8 @@ roll back first (delete the one plugin line and reboot).
    ```
 3. Back up `launch.ini` as `launch.ini.bak`. Open `launch.ini`, find `[Plugins]`, and add
    this one line using a free slot (slot 3 here):
-   `plugin3 = Hdd1:\\Plugins\\OmniConnectXHost.xex`
+   `plugin3 = Hdd:\\Plugins\\OmniConnectXHost.xex` (uses `Hdd:`, not `Hdd1:`; the pass 20
+   section above covers the `Hdd:` rule, ASCII file format and USB recovery stick)
    Do not change any other setting. One-step rollback: delete (or `//` comment) that one line,
    save, reboot. The host files can stay on HDD unused.
 4. Reboot. The console must reach the dash as before. If it hangs, roll back and report.

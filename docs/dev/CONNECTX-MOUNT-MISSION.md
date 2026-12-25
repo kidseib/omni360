@@ -1,5 +1,18 @@
 # Native ConnectX mounting — Windows/XDK integration mission
 
+## Pass 20 status: boot-safe host rebuild and `Hdd:` plugin path
+
+The first host build black-screened at boot on Josh's console. The host entry (`DllMain`)
+now only inits the channel, writes one line to `Hdd1:\OmniConnectXHost.log` and returns;
+the worker thread and `connectx.xex` load start only when Omni calls export 1
+(`OmniCxGetChannel`). Channel layout, export 1 and result codes are unchanged, so Omni has
+no code change and the version stays `0.44.0-plugin-preview.8`. New host XEX (kit only):
+32768 bytes, SHA256 `cf94e4365c3789c4d18c925fe660957f1956d334bc071e5ec3861f9271bf6134`.
+The `launch.ini` plugin line must be `plugin3 = Hdd:\Plugins\OmniConnectXHost.xex`:
+DashLaunch skips a `Hdd1:` plugin line silently. `launch.ini` must be plain ASCII, and a
+`launch.ini` at the root of a FAT32 USB stick is read first and is the boot recovery path;
+a `.bak` file is never read. File paths read by our own code keep `Hdd1:`.
+
 ## Pass 19 status: boot host path implemented (not hardware-tested)
 
 The specialist finished `OmniConnectXHost.xex` (source and docs in

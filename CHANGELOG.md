@@ -2,7 +2,13 @@
 
 This changelog covers the plugin-preview fork builds on `master` (kidseib/omni360). Upstream release notes are separate.
 
-## 0.44.0-plugin-preview.8 — Pass 19 OmniConnectXHost boot host client
+## 0.44.0-plugin-preview.8 — Pass 20 boot-safe host, Pass 19 OmniConnectXHost boot host client
+
+### Pass 20 fixes (docs and host source only; no Omni code change, version stays preview.8)
+- **Boot-safe host.** Josh's console black-screened at boot with the first host plugin line. `native/omni-connectx-host/OmniConnectXHost.cpp` is rebuilt from the specialist's pass 6 source: `DllMain` only inits the channel, writes one log line and returns `TRUE`. No thread, no INI read, no module load, no config write at boot. The worker thread, INI read and `connectx.xex` load happen only when Omni calls export 1 (`OmniCxGetChannel`). Channel layout, export 1 and result codes are unchanged, so Omni needs no change. New host XEX: 32768 bytes, SHA256 `cf94e4365c3789c4d18c925fe660957f1956d334bc071e5ec3861f9271bf6134` (kit only, not in git).
+- **Log.** The host writes step lines to `Hdd1:\OmniConnectXHost.log` (ASCII, one line per step, no credentials). After the first boot with the host loaded it holds one `entry reached ...` line; the `Omni called OmniCxGetChannel; starting worker thread` line appears only after Omni opens its ConnectX screen.
+- **DashLaunch `Hdd:` path.** DashLaunch recognises `Hdd:`, not `Hdd1:`; a `Hdd1:` plugin line is skipped silently. Every doc, INI example and test step now uses `plugin3 = Hdd:\Plugins\OmniConnectXHost.xex`. File paths read by our own code (for example `Hdd1:\OmniConnectXHost.ini`) keep `Hdd1:`.
+- **`launch.ini` format and recovery.** `launch.ini` must be plain ASCII because DashLaunch rejects UTF-16. A `launch.ini` at the root of a FAT32 USB stick is read before the HDD one and is the recovery path when a plugin line stops the boot. A `.bak` file is never read by DashLaunch. These notes are in `INSTALL.md`, `TEST-ON-XBOX.md`, `docs/dev/TEST-ON-XBOX.md` and the kit START-HERE.
 
 ### Added
 - `native/omni-connectx-host/` source and docs only (no XEX, module binary or build output): `OmniConnectXHost.cpp`, `OmniCxChannel.h`, `.def`, `.vcxproj`, `xex.xml`, `build.ps1`, `README.md`, `INSTALL.md`, `TEST-ON-XBOX.md`, `HOST-DESIGN.md`. Specialist work on the host is credited in the commit message.
@@ -19,7 +25,7 @@ This changelog covers the plugin-preview fork builds on `master` (kidseib/omni36
 - No-password route: for a Guest share, leave Username and Password empty; the module sends its built-in Guest defaults. This depends on Windows Guest sharing settings.
 
 ### Still unproven on hardware
-- No console was available. The host XEX (32768 bytes, SHA256 `8385d238f5e910747ac8e48d2d0647c5cdf2cb3196fa5d08b21f77a352b67e5b`) and the full boot-to-game path are tested on PC contract tests only. Josh's ordered checklist is in `docs/dev/TEST-ON-XBOX.md`.
+- The host XEX (32768 bytes, SHA256 `cf94e4365c3789c4d18c925fe660957f1956d334bc071e5ec3861f9271bf6134` since pass 20) and the full boot-to-game path are tested on PC contract tests only. The first host build black-screened at boot on Josh's console; the pass 20 boot-safe build has not been run on a console yet. Josh's ordered checklist is in `docs/dev/TEST-ON-XBOX.md`.
 - `plugins/connectx/ConnectXMount.h` remains the old marked seam; the Connect button now uses the host client instead.
 
 ## 0.44.0-plugin-preview.7 — Pass 18 network library locations

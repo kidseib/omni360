@@ -9,11 +9,21 @@ settings are shared dashboard settings, not per-profile appearance settings.
 
 - Omni360 talks to the optional boot host `OmniConnectXHost.xex`, loaded by
   DashLaunch from `launch.ini` `[Plugins]` (source and docs in
-  `native/omni-connectx-host/`). The host loads the user's compatible ConnectX
-  module, writes the SMB config, calls `SmbStartup`, creates `\??\ConnX:` and
-  verifies `ConnX:\Xbox360\System`. Omni360 does not distribute the ConnectX
-  module, and the repo does not contain the host XEX or any module binary.
-  Omni360 itself does not write flash, NAND or `launch.ini`.
+  `native/omni-connectx-host/`). The host entry does nothing at boot: it only
+  inits the channel, writes one log line to `Hdd1:\OmniConnectXHost.log` and
+  returns. The worker thread reads the host INI, loads the user's compatible
+  ConnectX module and resolves `SmbStartup` only when Omni calls export 1
+  (`OmniCxGetChannel`). Connect then writes the SMB config, calls `SmbStartup`,
+  creates `\??\ConnX:` and verifies `ConnX:\Xbox360\System`. Omni360 does not
+  distribute the ConnectX module, and the repo does not contain the host XEX or
+  any module binary. Omni360 itself does not write flash, NAND or `launch.ini`.
+- The `launch.ini` plugin line must use `Hdd:`, not `Hdd1:`:
+  `plugin3 = Hdd:\Plugins\OmniConnectXHost.xex`. DashLaunch skips a `Hdd1:`
+  plugin line silently. `launch.ini` must be plain ASCII, because DashLaunch
+  rejects a UTF-16 file. A `launch.ini` at the root of a FAT32 USB stick is
+  read before the HDD one and is the recovery path when a plugin line stops the
+  boot. A `.bak` file is never read by DashLaunch. File paths read by the host
+  itself (for example `Hdd1:\OmniConnectXHost.ini`) keep `Hdd1:`.
 - Omni360 reads `ConnX:` (when the boot host mounted it) or `ConX:` (an
   existing Aurora/FSD/compatible mount). The default folder is `ConnX:`;
   `ConnX:\Games` and `ConX:\Games` both work. Omni accepts both aliases in
