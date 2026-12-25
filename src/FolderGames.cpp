@@ -311,12 +311,9 @@ void FolderGameTopFolder(const char *packagePath, char *out, size_t outSize)
 
 static void Visit(FolderScan &scan, const char *dir, int depth)
 {
-    if (scan.count >= scan.max)
+    if (scan.count >= scan.max || !dir || !*dir)
         return;
     scan.foldersSeen++;
-
-    // A game: its executable at the top. Its own folders aren't looked in -
-    // a game can have hundreds.
     char exe[600];
     _snprintf(exe, sizeof(exe), "%s\\default.xex", dir);
     exe[sizeof(exe) - 1] = '\0';
@@ -334,7 +331,7 @@ static void Visit(FolderScan &scan, const char *dir, int depth)
     }
 
     char pattern[600];
-    _snprintf(pattern, sizeof(pattern), "%s\\*", dir);
+    _snprintf(pattern, sizeof(pattern), dir[strlen(dir)-1] == '\\' ? "%s*" : "%s\\*", dir);
     pattern[sizeof(pattern) - 1] = '\0';
     WIN32_FIND_DATAA found;
     HANDLE h = FindFirstFileA(pattern, &found);
@@ -374,7 +371,9 @@ static void Visit(FolderScan &scan, const char *dir, int depth)
             continue;
 
         char sub[600];
-        _snprintf(sub, sizeof(sub), "%s\\%s", dir, name);
+        const int written = _snprintf(sub, sizeof(sub), dir[strlen(dir)-1] == '\\' ? "%s%s" : "%s\\%s", dir, name);
+        if (written < 0 || (size_t)written >= sizeof(sub))
+            continue;
         sub[sizeof(sub) - 1] = '\0';
         Visit(scan, sub, depth + 1);
     } while (scan.count < scan.max && FindNextFileA(h, &found));

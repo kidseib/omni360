@@ -3,7 +3,7 @@
 #ifndef SETTINGS_H
 #define SETTINGS_H
 
-#define CURRENT_VERSION "0.44.0-beta"
+#define CURRENT_VERSION "0.44.0-plugin-preview.8"
 
 // Should be large enough (I hope)
 #define MAX_TEXT_LENGTH 512

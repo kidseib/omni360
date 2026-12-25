@@ -27,6 +27,8 @@ end-to-end on real hardware against a real 27-game library.
 #include "FolderGames.h"
 #include "ScanProgress.h" // a library read's progress, issue #21
 #include "Launch.h"
+#include "../plugins/PluginRegistry.h"
+#include "../plugins/catalog/CommunityCatalog.h"
 #include "Trainers.h" // the cheat picker
 #include "LibraryCache.h"
 #include "Recents.h"
@@ -318,7 +320,8 @@ static void CanonicalDriveCase(char *path)
     const int n = (int)(colon - path);
     for (int i = 0; i < n; ++i)
         path[i] = (char)((i == 0) ? toupper((unsigned char)path[i]) : tolower((unsigned char)path[i]));
-    if (n == 4 && (_strnicmp(path, "hdd", 3) == 0 || _strnicmp(path, "usb", 3) == 0) && path[3] == 'x')
+    if (n == 4 && (_strnicmp(path, "hdd", 3) == 0 || _strnicmp(path, "usb", 3) == 0 ||
+                   _strnicmp(path, "con", 3) == 0) && path[3] == 'x')
         path[3] = 'X';
 }
 
@@ -402,6 +405,23 @@ static bool SettingsGets(char *line, int size, SettingsIn *in)
     return true;
 }
 
+// One whole logical line of the settings copy, exactly as stored (including
+// CR, NUL bytes and very long lines). SettingsGets keeps fgets's fixed-size
+// split for the reading helpers; rewrites use this so unknown or malformed
+// lines are never split, shortened or lost.
+static bool SettingsGetsWholeLine(std::string &line, SettingsIn *in)
+{
+    line.clear();
+    if (in == NULL || in->at >= in->text.size())
+        return false;
+    const size_t start = in->at;
+    const size_t nl = in->text.find('
+', start);
+    in->at = (nl == std::string::npos) ? in->text.size() : nl + 1;
+    line.assign(in->text, start, in->at - start);
+    return true;
+}
+
 // Returns whether settings.txt actually had the key - the caller can then
 // tell a value someone set from the default it would have got anyway.
 static bool GetSettingsPath(const char *key, const char *defaultValue, char *outPath, size_t outPathSize)
@@ -465,8 +485,11 @@ static void DriveOfPath(const char *path, char *out, size_t outSize)
 // two to different drives on purpose.
 static void GetContentBasePath(const char *gamesPath, char *outPath, size_t outPathSize)
 {
-    if (GetSettingsPath(CONTENT_PATH_KEY, CONTENT_BASE_PATH_DEFAULT, outPath, outPathSize))
+    if (GetSettingsPath(CONTENT_PATH_KEY, CONTENT_BASE_PATH_DEFAULT, outPath, outPathSize) &&
+        !IsPluginNetworkFolder(outPath))
         return;
+    _snprintf(outPath, outPathSize, "%s", CONTENT_BASE_PATH_DEFAULT);
+    outPath[outPathSize - 1] = '\0';
 
     char drive[16];
     DriveOfPath(gamesPath, drive, sizeof(drive));
@@ -484,7 +507,7 @@ static void GetContentBasePath(const char *gamesPath, char *outPath, size_t outP
 // own. It's looked in whether or not the library lists it (BuildLibraryFolders).
 static bool OgInstallFolder(const char *gamesPath, char *out, size_t outSize)
 {
-    if (GetSettingsPath(OG_INSTALL_KEY, gamesPath, out, outSize))
+    if (GetSettingsPath(OG_INSTALL_KEY, gamesPath, out, outSize) && !IsPluginNetworkFolder(out))
     {
         size_t len = strlen(out);
         while (len > 0 && (out[len - 1] == '\\' || out[len - 1] == ' '))
@@ -539,6 +562,11 @@ static void GetGamesPath(char *outPath, size_t outPathSize)
 {
     GetSettingsPath(GAMES_PATH_KEY, GAMES_PATH_DEFAULT, outPath, outPathSize);
     SplitScanDepth(outPath);
+    if (IsPluginNetworkFolder(outPath))
+    {
+        _snprintf(outPath, outPathSize, "%s", GAMES_PATH_DEFAULT);
+        outPath[outPathSize - 1] = '\0';
+    }
 }
 
 // More library folders: every "games-path:" line after the first. The first
@@ -4246,12 +4274,15 @@ static bool SetSettingsValue(const char *key, const char *value)
     SettingsIn *in = OpenSettings(inCopy) ? &inCopy : NULL;
     if (in != NULL)
     {
-        char line[512];
-        while (SettingsGets(line, sizeof(line), in) != NULL)
+        std::string line;
+        while (SettingsGetsWholeLine(line, in))
         {
-            // Same matching rule as GetSettingsPath, so the line replaced here
-            // is the line that would have been read.
-            if (!replaced && line[0] != '#' && strncmp(line, key, keyLen) == 0)
+            // Same key prefix rule as GetSettingsPath, on the whole line so a
+            // long line is replaced or kept intact. Every other line (comments,
+            // unknown keys, malformed text) is kept byte for byte.
+            const bool isKey = !line.empty() && line[0] != '#' &&
+                               line.size() >= keyLen && line.compare(0, keyLen, key) == 0;
+            if (!replaced && isKey)
             {
                 contents += key;
                 contents += value;
@@ -4274,6 +4305,367 @@ static bool SetSettingsValue(const char *key, const char *value)
     }
 
     return CommitSettings(contents);
+}
+
+static OmniPlugins::PluginState g_pluginSettings;
+static bool g_allowCommunityPlugins = false; // UI thread, persisted off by default
+
+static bool ReadPluginSettingFromFile(const char *key, char *out, size_t outSize)
+{
+    GetSettingsShort(key, out, outSize);
+    return out[0] != '\0';
+}
+
+static bool WritePluginSettingToFile(const char *key, const char *value)
+{
+    return SetSettingsValue(key, value);
+}
+
+// Plugin records are found from both settings keys ("plugin-<id>: " and
+// "plugin-<id>-version: ") and records already known this session. No plugin
+// code is compiled into the dashboard.
+static void LoadPluginRecordsFromSettings()
+{
+    OmniPlugins::PluginState next;
+    SettingsIn in;
+    if (OpenSettings(in))
+    {
+        std::string line;
+        while (SettingsGetsWholeLine(line, &in))
+        {
+            if (line.compare(0, 7, "plugin-") != 0) continue;
+            const size_t colon = line.find(": ");
+            if (colon == std::string::npos) continue;
+            std::string id = line.substr(7, colon - 7);
+            if (id.size() > 8 && id.compare(id.size() - 8, 8, "-version") == 0)
+                id.erase(id.size() - 8);
+            if (OmniPlugins::ValidPluginId(id.c_str()))
+                OmniPlugins::AddPlugin(next, id.c_str());
+        }
+    }
+    for (int i = 0; i < g_pluginSettings.count; ++i)
+        OmniPlugins::AddPlugin(next, g_pluginSettings.plugins[i].id,
+            g_pluginSettings.plugins[i].name, g_pluginSettings.plugins[i].description,
+            g_pluginSettings.plugins[i].version);
+    g_pluginSettings = next;
+}
+
+// Reloaded at startup and after every toggle, so the settings and catalog
+// registrations are the only source of truth and survive a relaunch.
+static void ApplyPluginSettings()
+{
+    LoadPluginRecordsFromSettings();
+    OmniPlugins::LoadPluginSettings(g_pluginSettings, ReadPluginSettingFromFile);
+    char allow[16];
+    GetSettingsShort("plugin-community-sources: ", allow, sizeof(allow));
+    g_allowCommunityPlugins = strcmp(allow, "yes") == 0;
+    OmniPlugins::MaskCommunityPlugins(g_pluginSettings, g_allowCommunityPlugins);
+    ConfigureLaunchPlugins(g_pluginSettings);
+}
+
+// Source discovery only. A public catalog can advertise recognized
+// network providers, never download code, write arbitrary paths, mount
+// a drive or set up a driver. Omni360 ships no bundled catalog.
+static const char *const kCommunitySourceKeys[OmniPlugins::CommunitySourceCount] = {
+    "plugin-source-1: ", "plugin-source-2: ", "plugin-source-3: "
+};
+enum CommunityFetchState { SOURCE_IDLE, SOURCE_FETCHING, SOURCE_READY, SOURCE_ERROR };
+struct CommunitySource
+{
+    char url[OmniPlugins::CommunityUrlCapacity];
+    char error[112];
+    OmniPlugins::CommunityOffers offers;
+    CommunityFetchState state;
+    unsigned long generation;
+    bool running;
+    CommunitySource() : state(SOURCE_IDLE), generation(0), running(false) { url[0] = '\0'; error[0] = '\0'; }
+};
+static CommunitySource g_communitySources[OmniPlugins::CommunitySourceCount];
+static CRITICAL_SECTION g_communityLock;
+static bool g_communityReady = false;
+static unsigned long g_communityRevision = 0;
+
+static void EnsureCommunitySources()
+{
+    if (g_communityReady) return;
+    InitializeCriticalSection(&g_communityLock);
+    for (int i=0;i<OmniPlugins::CommunitySourceCount;++i)
+    {
+        char url[OmniPlugins::CommunityUrlCapacity];
+        GetSettingsShort(kCommunitySourceKeys[i],url,sizeof(url));
+        std::string normalized;
+        if (OmniPlugins::NormalizeCommunitySource(url,normalized))
+            strcpy(g_communitySources[i].url,normalized.c_str());
+    }
+    g_communityReady=true;
+}
+static unsigned long CommunitySourcesRevision()
+{
+    EnsureCommunitySources();
+    EnterCriticalSection(&g_communityLock);
+    const unsigned long n=g_communityRevision;
+    LeaveCriticalSection(&g_communityLock);
+    return n;
+}
+static void InvalidateCommunityOffers()
+{
+    EnsureCommunitySources();
+    EnterCriticalSection(&g_communityLock);
+    for (int i=0;i<OmniPlugins::CommunitySourceCount;++i)
+    {
+        CommunitySource &src=g_communitySources[i];
+        ++src.generation;
+        src.offers=OmniPlugins::CommunityOffers();
+        src.state=SOURCE_IDLE;
+        src.error[0]='\0';
+    }
+    ++g_communityRevision;
+    LeaveCriticalSection(&g_communityLock);
+}
+struct CommunityJob
+{
+    int slot;
+    unsigned long generation;
+    char url[OmniPlugins::CommunityUrlCapacity];
+};
+static DWORD WINAPI CommunityFetchWorker(LPVOID param)
+{
+    CommunityJob *job=(CommunityJob *)param;
+    char *body=new char[OmniPlugins::CommunityCatalogMax+1];
+    OmniPlugins::CommunityOffers offers;
+    std::string error;
+    bool ok=false;
+    if (!body)
+        error="Out of memory while fetching the catalog.";
+    else
+    {
+        memset(body,0,OmniPlugins::CommunityCatalogMax+1);
+        unsigned long long size=OmniPlugins::CommunityCatalogMax;
+        const int status=httpRequestHTTPS(job->url,HTTP_GET,NULL,"","",body,&size,false,NULL,0,dprintf);
+        // Do not follow redirects or accept partial responses.
+        if (status!=200)
+        {
+            char message[72];
+            _snprintf(message,sizeof(message),status>0 ?
+                "HTTP %d from the source." : "No HTTPS connection (code %d).",status);
+            message[sizeof(message)-1]='\0';
+            error=message;
+        }
+        else if (size>OmniPlugins::CommunityCatalogMax)
+            error="Catalog is larger than 16 KiB.";
+        else
+        {
+            ok=OmniPlugins::ParseCommunityCatalogDetailed(body,(size_t)size,offers,&error);
+            if (!ok && error.empty()) error="Catalog is invalid.";
+        }
+        delete[] body;
+    }
+    EnterCriticalSection(&g_communityLock);
+    CommunitySource &src=g_communitySources[job->slot];
+    src.running=false;
+    if (src.generation==job->generation)
+    {
+        src.offers=ok ? offers : OmniPlugins::CommunityOffers();
+        src.state=ok ? SOURCE_READY : SOURCE_ERROR;
+        src.error[0]='\0';
+        if (!ok)
+        {
+            strncpy(src.error,error.c_str(),sizeof(src.error)-1);
+            src.error[sizeof(src.error)-1]='\0';
+        }
+    }
+    ++g_communityRevision;
+    LeaveCriticalSection(&g_communityLock);
+    delete job;
+    return 0;
+}
+
+static bool RefreshCommunitySource(int slot)
+{
+    EnsureCommunitySources();
+    if (!g_allowCommunityPlugins || slot<0 || slot>=OmniPlugins::CommunitySourceCount) return false;
+    EnterCriticalSection(&g_communityLock);
+    CommunitySource &src=g_communitySources[slot];
+    if (!src.url[0] || src.running)
+    {
+        LeaveCriticalSection(&g_communityLock);
+        return false;
+    }
+    CommunityJob *job=new CommunityJob;
+    if (!job) { LeaveCriticalSection(&g_communityLock); return false; }
+    job->slot=slot;
+    job->generation=++src.generation;
+    strcpy(job->url,src.url);
+    src.running=true;
+    src.state=SOURCE_FETCHING;
+    src.error[0]='\0';
+    src.offers=OmniPlugins::CommunityOffers();
+    ++g_communityRevision;
+    LeaveCriticalSection(&g_communityLock);
+    HANDLE thread=CreateThread(NULL,256*1024,CommunityFetchWorker,job,0,NULL);
+    if (!thread)
+    {
+        EnterCriticalSection(&g_communityLock);
+        src.running=false;
+        src.state=SOURCE_ERROR;
+        strncpy(src.error,"Could not start the fetch thread.",sizeof(src.error)-1);
+        src.error[sizeof(src.error)-1]='\0';
+        ++g_communityRevision;
+        LeaveCriticalSection(&g_communityLock);
+        delete job;
+        return false;
+    }
+    CloseHandle(thread);
+    return true;
+}
+static bool SaveCommunitySource(int slot,const char *url,std::string *reason = 0)
+{
+    if (!g_allowCommunityPlugins || slot<0 || slot>=OmniPlugins::CommunitySourceCount)
+    {
+        if (reason) *reason="Community sources are off.";
+        return false;
+    }
+    EnsureCommunitySources();
+    std::string normalized;
+    if (*url && !OmniPlugins::NormalizeCommunitySource(url,normalized,reason)) return false;
+    if (!SetSettingsValue(kCommunitySourceKeys[slot],normalized.c_str()))
+    {
+        if (reason) *reason="Could not write settings.txt.";
+        return false;
+    }
+    EnterCriticalSection(&g_communityLock);
+    CommunitySource &src=g_communitySources[slot];
+    strcpy(src.url,normalized.c_str());
+    ++src.generation;
+    src.offers=OmniPlugins::CommunityOffers();
+    src.state=SOURCE_IDLE;
+    src.error[0]='\0';
+    ++g_communityRevision;
+    LeaveCriticalSection(&g_communityLock);
+    return true;
+}
+static void EditCommunitySource(int slot)
+{
+    if (!g_allowCommunityPlugins || slot<0 || slot>=OmniPlugins::CommunitySourceCount) return;
+    EnsureCommunitySources();
+    char before[OmniPlugins::CommunityUrlCapacity];
+    EnterCriticalSection(&g_communityLock);
+    strcpy(before,g_communitySources[slot].url);
+    LeaveCriticalSection(&g_communityLock);
+    WCHAR wide[OmniPlugins::CommunityUrlCapacity];
+    NarrowToWide(before,wide,OmniPlugins::CommunityUrlCapacity);
+    std::string typed;
+    if (OpenKeyboardToString(XUSER_INDEX_ANY,&typed,L"Community plugin source",
+         L"owner/repository, e.g. kidseib/o360p, or a GitHub catalog link",wide)!=ERROR_SUCCESS) return;
+    TrimInPlace(typed);
+    std::string reason;
+    if (!SaveCommunitySource(slot,typed.c_str(),&reason))
+        ShowMessageUI("Source not saved",reason.empty() ?
+            "Enter owner/repository or a public GitHub catalog link." : reason.c_str(),NULL);
+    else if (!typed.empty() && !RefreshCommunitySource(slot))
+        ShowMessageUI("Source saved","A previous request may still be finishing. Select Refresh again.",NULL);
+}
+
+// Offers from a ready source. Returns the best (highest) offered version for
+// a plugin id so the UI can show Update when a catalog moves ahead.
+static bool CommunityOfferForId(const char *pluginId, char *version, size_t versionSize, int *slotOut)
+{
+    if (!g_allowCommunityPlugins || !OmniPlugins::ValidPluginId(pluginId)) return false;
+    EnsureCommunitySources();
+    bool found=false;
+    char best[OmniPlugins::PluginVersionCapacity];
+    best[0]='\0';
+    int bestSlot=-1;
+    EnterCriticalSection(&g_communityLock);
+    for (int slot=0;slot<OmniPlugins::CommunitySourceCount;++slot)
+    {
+        const CommunitySource &src=g_communitySources[slot];
+        if (src.state!=SOURCE_READY || src.running || !src.url[0]) continue;
+        const int offer=OmniPlugins::FindOffer(src.offers, pluginId);
+        if (offer < 0) continue;
+        if (!found || OmniPlugins::ComparePluginVersions(src.offers.items[offer].version,best)>0)
+        {
+            found=true;
+            strcpy(best,src.offers.items[offer].version);
+            bestSlot=slot;
+        }
+    }
+    LeaveCriticalSection(&g_communityLock);
+    if (found && version && versionSize)
+    {
+        _snprintf(version,versionSize,"%s",best);
+        version[versionSize-1]='\0';
+    }
+    if (slotOut) *slotOut=bestSlot;
+    return found;
+}
+
+static bool ToggleCommunityPlugins()
+{
+    // Disable all source-installed adapters when either changing opt-in
+    // direction. Preserve receipts/configuration; no automatic re-enable.
+    OmniPlugins::PluginState raw;
+    OmniPlugins::LoadPluginSettings(raw,ReadPluginSettingFromFile);
+    const bool next=!g_allowCommunityPlugins;
+    BeginSettingsBatch();
+    bool ok=true;
+    for(int i=0;i<raw.count;++i)
+        if(raw.plugins[i].community && raw.plugins[i].enabled)
+            ok=OmniPlugins::ApplyPluginAction(raw,i,OmniPlugins::DisablePlugin,WritePluginSettingToFile) && ok;
+    if(ok) ok=SetSettingsValue("plugin-community-sources: ",next ? "yes" : "off");
+    ok=EndSettingsBatch() && ok;
+    InvalidateCommunityOffers();
+    ApplyPluginSettings();
+    if (!ok || g_allowCommunityPlugins!=next)
+    {
+        ShowMessageUI("Source setting not saved","Could not save the source setting.",NULL);
+        return false;
+    }
+    return true;
+}
+// All changes are local settings writes; never call a driver loader,
+// updater, downloader, or boot configuration writer from this catalog.
+static bool ChangePlugin(const char *id, const char *name, OmniPlugins::PluginAction action, const char *version = 0)
+{
+    if (!OmniPlugins::ValidPluginId(id)) return false;
+    const int existing = OmniPlugins::FindPlugin(g_pluginSettings, id);
+    if (!g_allowCommunityPlugins && (action==OmniPlugins::InstallCommunityPlugin ||
+        action==OmniPlugins::UpdatePlugin ||
+        (action==OmniPlugins::EnablePlugin && existing >= 0 && g_pluginSettings.plugins[existing].community)))
+    {
+        ShowMessageUI("Community sources are off","Enable community sources before enabling this registration.",NULL);
+        return false;
+    }
+    if (action == OmniPlugins::UpdatePlugin && !version)
+    {
+        char offered[OmniPlugins::PluginVersionCapacity];
+        if (!CommunityOfferForId(id, offered, sizeof(offered), 0))
+        {
+            ShowMessageUI("No update", "No ready source offers this plugin.", NULL);
+            return false;
+        }
+        version = offered;
+    }
+    OmniPlugins::PluginState next = g_pluginSettings;
+    const int index = OmniPlugins::AddPlugin(next, id, name, 0, version);
+    if (index < 0 || !OmniPlugins::ApplyPluginAction(next, index, action, WritePluginSettingToFile,
+                                        g_allowCommunityPlugins, version))
+    {
+        ShowMessageUI("Plugin change not saved", "The requested change could not be written to settings.txt.", NULL);
+        return false;
+    }
+    g_pluginSettings = next;
+    ApplyPluginSettings();
+    const int after = OmniPlugins::FindPlugin(g_pluginSettings, id);
+    if (after < 0 || strcmp(g_pluginSettings.plugins[after].version, next.plugins[index].version) != 0)
+    {
+        ShowMessageUI("Plugin change not saved", "settings.txt did not keep the new state.", NULL);
+        return false;
+    }
+    dprintf("[plugins] %s v%s: %s\n", id, g_pluginSettings.plugins[after].version,
+        !g_pluginSettings.plugins[after].installed ? "not installed" :
+        g_pluginSettings.plugins[after].enabled ? "enabled" : "installed, off");
+    return true;
 }
 
 // Tidies a typed folder path into the form the library scan expects: no
@@ -4389,10 +4781,12 @@ static bool WriteSettingsLines(const char *key, const char *const *values, int c
     SettingsIn *in = OpenSettings(inCopy) ? &inCopy : NULL;
     if (in != NULL)
     {
-        char line[512];
-        while (SettingsGets(line, sizeof(line), in) != NULL)
+        std::string line;
+        while (SettingsGetsWholeLine(line, in))
         {
-            if (line[0] != '#' && strncmp(line, key, keyLen) == 0)
+            const bool isKey = !line.empty() && line[0] != '#' &&
+                               line.size() >= keyLen && line.compare(0, keyLen, key) == 0;
+            if (isKey)
             {
                 if (!placed)
                     contents += paths;
@@ -4628,14 +5022,15 @@ static Shelf &ShelfFor(FolderKind kind)
 // in Settings. Each once, with its scan depth. Built on the UI thread
 // (BuildLibraryFolders) and copied to whichever thread reads them.
 #define MAX_CONTENT_DRIVES 5
-#define MAX_LIBRARY_FOLDERS (2 + MAX_CONTENT_DRIVES + MAX_MORE_GAMES_PATHS)
+#define MAX_LIBRARY_FOLDERS (4 + MAX_CONTENT_DRIVES + MAX_MORE_GAMES_PATHS)
 
 enum LibraryFolderSource
 {
     LIBRARY_FOLDER_INSTALL, // where games install
     LIBRARY_FOLDER_CONTENT, // a drive's Content folder
     LIBRARY_FOLDER_ADDED,   // added in Settings
-    LIBRARY_FOLDER_OG       // where Original Xbox games install, set apart ("og-install:")
+    LIBRARY_FOLDER_OG,      // where Original Xbox games install, set apart ("og-install:")
+    LIBRARY_FOLDER_NETWORK  // managed in Settings > Plugins, never an install root
 };
 
 struct LibraryFolders
@@ -4797,6 +5192,8 @@ static void FindLibraryFolders(const Library &lib)
     for (int i = 0; i < g_libraryFolders.count; ++i)
     {
         const LibraryFolderSource source = g_libraryFolders.sources[i];
+        if (source == LIBRARY_FOLDER_NETWORK)
+            continue; // plugin-managed folders are edited in Plugins, not here
         AddFolderRow(g_libraryFolders.paths[i], FOLDER_GAMES, source != LIBRARY_FOLDER_ADDED,
                      source == LIBRARY_FOLDER_INSTALL, LibraryFolderFound(lib, g_libraryFolders.paths[i]),
                      g_libraryFolders.depths[i]);
@@ -7329,22 +7726,63 @@ static int MergeNewGames(Library &lib, int from, int found)
     for (int i = from; i < from + found; ++i)
     {
         InstalledGame &game = lib.games[i];
+        const OmniPlugins::Request gameRequest = { game.packagePath };
+        unsigned identity = OmniPlugins::NetworkNone;
+        // Network packages are never listed. A folder claimed by a compiled
+        // network provider is kept as a folder game.
+        if (OmniPlugins::NetworkIdentityForFolder(gameRequest, OmniPlugins::BuiltInPlugins(),
+                (size_t)OmniPlugins::BuiltInPluginCount(), &identity, NULL) &&
+            !game.folder)
+        {
+            FreeInstalledGames(&game, 1);
+            continue; // no network packages, and disabled providers do not add tiles
+        }
         bool gone = false;
         // Without a title ID, or a 360 executable without a media ID - homebrew,
         // mostly - there's nothing to tell one from another by: each is its
-        // own. Issue #38.
-        const bool noIds = game.titleId == 0 || (game.folder && game.mediaId == 0 &&
-                                                 game.contentType != GOD_CONTENT_XBOX_ORIGINAL);
+        // own. Issue #38. A no-title-ID entry never merges. A no-media-ID
+        // folder game still takes part in the local-vs-network rule below,
+        // where the shared title ID is enough to prefer the local copy.
+        const bool noTitle = game.titleId == 0;
+        const bool noIds = noTitle || (game.folder && game.mediaId == 0 &&
+                                       game.contentType != GOD_CONTENT_XBOX_ORIGINAL);
         // An extracted game left in a content folder is a mod installed
         // beside its original (Rock Band 3 Deluxe, issue #46), not a copy.
         const bool contentFolderGame = game.folder && InContentTypeFolder(game.packagePath);
-        for (int j = 0; j < kept && !gone && !noIds && !contentFolderGame; ++j)
+        const bool gameNetwork = IsPluginNetworkGame(game);
+        for (int j = 0; j < kept && !gone && !noTitle && !contentFolderGame; ++j)
         {
             InstalledGame &listed = lib.games[j];
             if (listed.titleId != game.titleId || (listed.folder && InContentTypeFolder(listed.packagePath)))
                 continue;
+            const bool listedNetwork = IsPluginNetworkGame(listed);
             unsigned long mediaId = 0;
-            if (IsSetDisc(listed) && IsSetDisc(game))
+            if (!gone && listedNetwork != gameNetwork)
+            {
+                // Same release (or same title ID with an unknown media/disc
+                // ID) kept both as a network tile and locally: the local copy
+                // wins, whichever folder the scan found first.
+                OmniPlugins::CopySlot a = { listed.titleId, listed.mediaId, listed.discNumber, listedNetwork };
+                OmniPlugins::CopySlot b = { game.titleId, game.mediaId, game.discNumber, gameNetwork };
+                const OmniPlugins::CopyPreference preference = OmniPlugins::PreferLocalNetworkCopy(a, b);
+                if (preference == OmniPlugins::CopyReplaceListedWithCandidate)
+                {
+                    dprintf("  %s -> local copy replaces network tile %s\n", game.packagePath, listed.packagePath);
+                    InstalledGame local = game;
+                    memset(&game, 0, sizeof(game));
+                    FreeInstalledGames(&listed, 1);
+                    listed = local;
+                    gone = true;
+                }
+                else if (preference == OmniPlugins::CopyKeepListed)
+                {
+                    FreeInstalledGames(&game, 1);
+                    gone = true;
+                }
+            }
+            if (noIds)
+                continue; // no further duplicate rules without a media/disc ID
+            if (!gone && IsSetDisc(listed) && IsSetDisc(game))
             {
                 if (!GameHasDisc(listed, game.discNumber, &mediaId))
                 {
@@ -7359,7 +7797,7 @@ static int MergeNewGames(Library &lib, int from, int found)
                     gone = true;
                 }
             }
-            else if (listed.mediaId == game.mediaId && listed.discNumber == game.discNumber &&
+            else if (!gone && listed.mediaId == game.mediaId && listed.discNumber == game.discNumber &&
                      KeptTheSameWay(listed, game))
             {
                 FreeInstalledGames(&game, 1);
@@ -7418,12 +7856,14 @@ static int ScanLibraryFolder(Library &lib, const char *path, int depth)
 {
     int added = 0;
     const double start = ImageTimerMs();
-    int found = EnumerateInstalledGames(path, lib.games + lib.count, MAX_INSTALLED_GAMES - lib.count, dprintf);
+    int found = IsPluginNetworkFolder(path) ? 0 :
+        EnumerateInstalledGames(path, lib.games + lib.count, MAX_INSTALLED_GAMES - lib.count, dprintf);
     found = NameIndieGames(lib.games + lib.count, found);
     if (found > 0)
         added += MergeNewGames(lib, lib.count, found);
     const double packagesDone = ImageTimerMs();
-    found = EnumerateFolderGames(path, lib.games + lib.count, MAX_INSTALLED_GAMES - lib.count, depth, dprintf);
+    found = IsPluginNetworkFolder(path) ? 0 :
+        EnumerateFolderGames(path, lib.games + lib.count, MAX_INSTALLED_GAMES - lib.count, depth, dprintf);
     // Packages kept in folders a game (Games\Xbox 360\Halo 3\4D5307E6\...)
     // come back from the folder scan too: indie ones are named here as the
     // Content folder's are. Folder games are left as they are.
@@ -7556,6 +7996,7 @@ static void BuildLibraryFolders(const char *gamesPath)
 
     for (int p = 0; p < g_moreGamesPathCount; ++p)
         AddLibraryFolderPath(list, g_moreGamesPaths[p], g_libraryDepths[1 + p], LIBRARY_FOLDER_ADDED);
+
 }
 
 // The folders as one string - Library.cache keeps the one it was read with,
@@ -7570,6 +8011,7 @@ static bool DiscInstalledAnywhere(const char *gamesPath, unsigned long titleId, 
         return true;
     for (int i = 0; i < g_libraryFolders.count; ++i)
         if (!SameFolder(g_libraryFolders.paths[i], gamesPath) &&
+            !IsPluginNetworkFolder(g_libraryFolders.paths[i]) &&
             IsDiscInstalled(g_libraryFolders.paths[i], titleId, mediaId))
             return true;
     return false;
@@ -7759,6 +8201,10 @@ enum SettingsRow
     SETTINGS_ROW_UPDATES_AT_START, // don't check, check, or install: left and right
     SETTINGS_ROW_LIBRARY_FOLDER, // one of g_folderRows: A opens its menu (depth, remove)
     SETTINGS_ROW_ADD_FOLDER,   // another library folder, typed
+    SETTINGS_ROW_NETWORK_ADD,     // a network library location (ConX: or ConX:\Games)
+    SETTINGS_ROW_NETWORK_RESCAN,  // rescan one network location (arg is its index)
+    SETTINGS_ROW_NETWORK_EDIT,    // edit one network location
+    SETTINGS_ROW_NETWORK_REMOVE,  // remove one network location
     SETTINGS_ROW_SCAN_NOW,     // every folder read again
     SETTINGS_ROW_AURORA_IMPORT, // Aurora's covers, favourites, recents and folders (#68)
     SETTINGS_ROW_ADDONS_DRIVE, // which drive's Content folder arcade games, DLC and updates go to
@@ -7813,7 +8259,26 @@ enum SettingsRow
     SETTINGS_ROW_EDIT_HOME,    // goes to Home and edits it
     SETTINGS_ROW_CREDITS,        // where the Store's details and art come from
     SETTINGS_ROW_RUN_SETUP,      // first setup, from the start
-    SETTINGS_ROW_POWER_ON        // launch.ini's Default= set to Omni360, or back
+    SETTINGS_ROW_POWER_ON,       // launch.ini's Default= set to Omni360, or back
+    SETTINGS_ROW_PLUGIN_TOGGLE,
+    SETTINGS_ROW_PLUGIN_DIAGNOSTIC,
+    SETTINGS_ROW_PLUGIN_CONFIGURE,
+    SETTINGS_ROW_PLUGIN_INSTALL,
+    SETTINGS_ROW_PLUGIN_REMOVE,
+    SETTINGS_ROW_PLUGIN_UPDATE,
+    SETTINGS_ROW_CONNECTX_SERVER,
+    SETTINGS_ROW_CONNECTX_SHARE,
+    SETTINGS_ROW_CONNECTX_FOLDER,
+    SETTINGS_ROW_CONNECTX_USER,
+    SETTINGS_ROW_CONNECTX_PASSWORD,
+    SETTINGS_ROW_CONNECTX_CLEAR,
+    SETTINGS_ROW_CONNECTX_CONNECT,
+    SETTINGS_ROW_CONNECTX_DISCONNECT,
+    SETTINGS_ROW_SOURCE_TOGGLE,
+    SETTINGS_ROW_SOURCE_EDIT,
+    SETTINGS_ROW_SOURCE_REFRESH,
+    SETTINGS_ROW_SOURCE_REMOVE,
+    SETTINGS_ROW_SOURCE_INSTALL
 };
 
 // Rescans with the library folders now in settings.txt.
@@ -8433,6 +8898,11 @@ static void ChangeKindInstallFolder(FolderKind kind, const char *gamesPath, Sett
         ShowMessageUI(Tr(STR_NOT_A_FOLDER_PATH), Tr(STR_INCLUDE_THE_DRIVE_LIKE_HDD1), typed.c_str());
         return;
     }
+    if (IsPluginNetworkFolder(newPath))
+    {
+        ShowMessageUI("Network folder", "Network games are scan-only. Configure them under Settings > Plugins.", NULL);
+        return;
+    }
     if (isSet && SameFolder(newPath, now))
         return; // where it is already
     if (!FolderExists(newPath))
@@ -8466,6 +8936,11 @@ static void ChangeOgInstallFolder(Library &lib, const char *gamesPath, SettingsO
     if (!NormaliseGamesPath(typed, newPath, sizeof(newPath)))
     {
         ShowMessageUI(Tr(STR_NOT_A_FOLDER_PATH), Tr(STR_INCLUDE_THE_DRIVE_LIKE_HDD1), typed.c_str());
+        return;
+    }
+    if (IsPluginNetworkFolder(newPath))
+    {
+        ShowMessageUI("Network folder", "Network games are scan-only. Configure them under Settings > Plugins.", NULL);
         return;
     }
     const bool withGames = SameFolder(newPath, gamesPath);
@@ -8558,6 +9033,11 @@ static void ChangeGamesFolder(Library &lib, char *gamesPath, size_t gamesPathSiz
                       typed.c_str());
         return;
     }
+    if (IsPluginNetworkFolder(newPath))
+    {
+        ShowMessageUI("Network folder", "Network games are scan-only. Configure them under Settings > Plugins.", NULL);
+        return;
+    }
 
     if (_stricmp(newPath, gamesPath) == 0)
         return; // unchanged - nothing to save or rescan
@@ -8584,7 +9064,7 @@ static void ChangeGamesFolder(Library &lib, char *gamesPath, size_t gamesPathSiz
 static bool SetGamesFolder(Library &lib, char *gamesPath, size_t gamesPathSize, const char *newPath,
                            SettingsOutcome &outcome)
 {
-    if (strlen(newPath) >= gamesPathSize)
+    if (strlen(newPath) >= gamesPathSize || IsPluginNetworkFolder(newPath))
         return false;
     // The games key's lines again: the new folder first, at the depth the
     // old one had; the old one kept as a folder you added, so the games in
@@ -18091,7 +18571,7 @@ static int SteamGridChoices(const char *shown, SteamGridArt kind, char (*urls)[S
 // folders under a heading with Add folder and Change install folder, then
 // one line a setting. Rebuilt whenever something may have changed it, rather
 // than every frame - each rebuild reads the keys file.
-#define MAX_SETTINGS_ROWS (12 + MAX_FOLDER_ROWS)
+#define MAX_SETTINGS_ROWS (16 + MAX_FOLDER_ROWS + 8)
 #define SETTINGS_MIDDOT "  \xC2\xB7  "
 
 struct SettingsPage
@@ -18117,6 +18597,7 @@ struct SettingsPage
     char updatesHelp[96];
     char cacheStatus[48];
     LONG cacheShown; // the g_cacheGeneration cacheStatus was made from
+    unsigned long sourceRevision;
 
     int section;  // a SettingsSection: which one the rows are
     int focusRow;
@@ -18170,10 +18651,11 @@ enum SettingsSection
     SETTINGS_SECTION_STORAGE,
     SETTINGS_SECTION_LANGUAGE,
     SETTINGS_SECTION_ABOUT,
+    SETTINGS_SECTION_PLUGINS,
     SETTINGS_SECTION_COUNT
 };
 
-static const StringId kSettingsSectionIds[SETTINGS_SECTION_COUNT] =
+static const StringId kSettingsSectionIds[SETTINGS_SECTION_COUNT - 1] =
 {
     STR_SETTINGS_GENERAL,
     STR_SETTINGS_PERSONALIZE,
@@ -18217,15 +18699,22 @@ static unsigned long StorageKeyFor(const InstalledGame &game)
 static void FillStorageRequest(const Library &lib, const char *gamesPath, StorageScanRequest &request)
 {
     memset(&request, 0, sizeof(request));
-    _snprintf(request.roots[request.rootCount++], sizeof(request.roots[0]), "%s", gamesPath);
+    // A network folder is never a local storage root: do not walk or delete
+    // under it, even when it is also set as a games folder.
+    if (!IsPluginNetworkFolder(gamesPath))
+        _snprintf(request.roots[request.rootCount++], sizeof(request.roots[0]), "%s", gamesPath);
     for (int p = 0; p < g_moreGamesPathCount && request.rootCount < STORAGE_MAX_ROOTS; ++p)
+    {
+        if (IsPluginNetworkFolder(g_moreGamesPaths[p]))
+            continue;
         _snprintf(request.roots[request.rootCount++], sizeof(request.roots[0]), "%s", g_moreGamesPaths[p]);
+    }
     // Packages the library found deeper than a folder's top - Games on Demand
     // under named folders (issue #20) - are walked from the folder holding
     // their title ID folder, or Storage counts them as Other (issue #94).
     for (int i = 0; i < lib.count && request.rootCount < STORAGE_MAX_ROOTS; ++i)
     {
-        if (lib.games[i].folder)
+        if (lib.games[i].folder || IsPluginNetworkFolder(lib.games[i].packagePath))
             continue;
         char root[512];
         _snprintf(root, sizeof(root), "%s", lib.games[i].packagePath);
@@ -18249,7 +18738,10 @@ static void FillStorageRequest(const Library &lib, const char *gamesPath, Storag
     }
     for (int i = 0; i < lib.count && request.folderCount < STORAGE_MAX_FOLDERS; ++i)
     {
-        if (!lib.games[i].folder)
+        // Network tiles live in Hdd1:\NetISO only as launcher pointers; they
+        // hold none of the game on this console, so they are kept out of
+        // local storage totals and out of the Storage page's removal list.
+        if (!lib.games[i].folder || IsPluginNetworkGame(lib.games[i]))
             continue;
         // The whole game's folder, every disc of it.
         StorageFolderGame &f = request.folders[request.folderCount++];
@@ -19161,6 +19653,128 @@ static void BuildSettingsPage(SettingsPage &page, const Library &lib, const char
         }
     }
 
+    if (page.section == SETTINGS_SECTION_PLUGINS)
+    {
+        AddSettingsRow(page, SETTINGS_VIEW_HEADING, "Plugin sources");
+        SettingsRowView &community=AddSettingsRow(page, SETTINGS_VIEW_LINE,"Allow community sources");
+        community.help="Experimental: public unverified catalogs. Only matching supported providers can be installed.";
+        AddSettingsControl(page,SETTINGS_CONTROL_CHECK,NULL,SETTINGS_ROW_SOURCE_TOGGLE,community.help);
+        community.controls[0].on=g_allowCommunityPlugins;
+        EnsureCommunitySources();
+        // Opening Settings retries saved sources that are idle or failed and
+        // are not already fetching, so a temporary network error cannot stay
+        // failed forever.
+        if (g_allowCommunityPlugins)
+            for (int slot=0;slot<OmniPlugins::CommunitySourceCount;++slot)
+            {
+                bool retry=false;
+                EnterCriticalSection(&g_communityLock);
+                retry=g_communitySources[slot].url[0] && !g_communitySources[slot].running &&
+                    (g_communitySources[slot].state==SOURCE_IDLE ||
+                     g_communitySources[slot].state==SOURCE_ERROR);
+                LeaveCriticalSection(&g_communityLock);
+                if (retry) RefreshCommunitySource(slot);
+            }
+        CommunitySource sources[OmniPlugins::CommunitySourceCount];
+        EnterCriticalSection(&g_communityLock);
+        for(int slot=0;slot<OmniPlugins::CommunitySourceCount;++slot)
+            sources[slot]=g_communitySources[slot];
+        page.sourceRevision=g_communityRevision;
+        LeaveCriticalSection(&g_communityLock);
+        if(g_allowCommunityPlugins)
+        {
+            static char sourceNames[OmniPlugins::CommunitySourceCount][32];
+            static char sourceStatus[OmniPlugins::CommunitySourceCount][OmniPlugins::CommunityUrlCapacity+64];
+            static char offerNames[OmniPlugins::CommunitySourceCount][OmniPlugins::CommunityOfferMax][96];
+            for(int slot=0;slot<OmniPlugins::CommunitySourceCount;++slot)
+            {
+                const CommunitySource &src=sources[slot];
+                _snprintf(sourceNames[slot],sizeof(sourceNames[slot]),"Community source %d",slot+1);
+                SettingsRowView &row=AddSettingsRow(page,SETTINGS_VIEW_LINE,sourceNames[slot]);
+                page.args[page.count-1]=slot;
+                const char *state=src.running ? "Fetching" : src.state==SOURCE_READY ? "Ready" :
+                    src.state==SOURCE_ERROR ? "Failed" : "Not fetched";
+                const char *shortUrl=src.url[0] ? src.url+strlen("https://raw.githubusercontent.com/") : "Not set";
+                if(src.state==SOURCE_READY && !src.running)
+                    _snprintf(sourceStatus[slot],sizeof(sourceStatus[slot]),"%.52s / %d plugins",
+                        shortUrl,src.offers.count);
+                else if(src.state==SOURCE_ERROR && !src.running && src.error[0])
+                    _snprintf(sourceStatus[slot],sizeof(sourceStatus[slot]),"%.40s / Failed: %s",
+                        shortUrl,src.error);
+                else
+                    _snprintf(sourceStatus[slot],sizeof(sourceStatus[slot]),"%.52s / %s",shortUrl,state);
+                sourceStatus[slot][sizeof(sourceStatus[slot])-1]='\0';
+                row.status=sourceStatus[slot];
+                AddSettingsControl(page,SETTINGS_CONTROL_BUTTON,src.url[0] ? "Edit" : "Add",
+                    SETTINGS_ROW_SOURCE_EDIT,"owner/repository, e.g. kidseib/o360p, or a public GitHub catalog link.");
+                if(src.url[0])
+                {
+                    if(!src.running) AddSettingsControl(page,SETTINGS_CONTROL_BUTTON,"Refresh",
+                        SETTINGS_ROW_SOURCE_REFRESH,"Fetch and validate the catalog again.");
+                    AddSettingsControl(page,SETTINGS_CONTROL_BUTTON,"Remove",SETTINGS_ROW_SOURCE_REMOVE,
+                        "Forget this source and its offers; installed registrations remain.");
+                }
+                if(src.state!=SOURCE_READY) continue;
+                for(int o=0;o<src.offers.count;++o)
+                {
+                    const OmniPlugins::CommunityOffer &offer=src.offers.items[o];
+                    const int installedIndex=OmniPlugins::FindPlugin(g_pluginSettings,offer.id);
+                    _snprintf(offerNames[slot][o],sizeof(offerNames[slot][o]),"%s (Source %d)",
+                        offer.name,slot+1);
+                    SettingsRowView &offerRow=AddSettingsRow(page,SETTINGS_VIEW_LINE,offerNames[slot][o]);
+                    offerRow.help="Unverified catalog offer; registers the plugin from this source. No native files downloaded.";
+                    offerRow.status=(installedIndex>=0 && g_pluginSettings.plugins[installedIndex].installed) ?
+                        "Already installed" : "Unverified / source plugin";
+                    page.args[page.count-1]=slot*OmniPlugins::CommunityOfferMax+o;
+                    if(installedIndex<0 || !g_pluginSettings.plugins[installedIndex].installed)
+                        AddSettingsControl(page,SETTINGS_CONTROL_BUTTON,"Install from source",
+                            SETTINGS_ROW_SOURCE_INSTALL,offerRow.help);
+                }
+            }
+        }
+        AddSettingsRow(page, SETTINGS_VIEW_HEADING, "Installed plugins");
+        bool anyInstalled = false;
+        for (int i = 0; i < g_pluginSettings.count; ++i)
+        {
+            const OmniPlugins::PluginRecord &p = g_pluginSettings.plugins[i];
+            if (!OmniPlugins::ValidPluginIndex(g_pluginSettings, i) || !p.installed) continue;
+            anyInstalled = true;
+            SettingsRowView &row = AddSettingsRow(page, SETTINGS_VIEW_LINE, p.name[0] ? p.name : p.id);
+            page.args[page.count - 1] = i;
+            row.help = p.description[0] ? p.description :
+                "Plugin registered from a catalog source. Plugin source is in the community plugins repository.";
+            static char catalogStatus[OmniPlugins::MaxPlugins][64];
+            _snprintf(catalogStatus[i], sizeof(catalogStatus[i]), "v%s / %s",
+                p.version, p.enabled ? "Enabled" : "Installed / off");
+            catalogStatus[i][sizeof(catalogStatus[i])-1] = '\0';
+            row.status = catalogStatus[i];
+            if (!p.community || g_allowCommunityPlugins)
+                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON,
+                    p.enabled ? "Disable" : "Enable", SETTINGS_ROW_PLUGIN_TOGGLE,
+                    p.enabled ? "Turn this plugin off." : "Turn this installed plugin on.");
+            if (!p.enabled)
+                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Remove", SETTINGS_ROW_PLUGIN_REMOVE,
+                    "Unregister this plugin. Your files, driver and settings are left alone.");
+            if (p.community && !p.enabled)
+                row.status = g_allowCommunityPlugins ? "Community installed / off" : "Community sources off";
+            char offered[OmniPlugins::PluginVersionCapacity];
+            if (g_allowCommunityPlugins &&
+                CommunityOfferForId(p.id, offered, sizeof(offered), 0) &&
+                OmniPlugins::ComparePluginVersions(offered, p.version) > 0)
+            {
+                static char updateStatus[OmniPlugins::MaxPlugins][64];
+                _snprintf(updateStatus[i], sizeof(updateStatus[i]), "Update available: v%s", offered);
+                updateStatus[i][sizeof(updateStatus[i])-1] = '\0';
+                row.status = updateStatus[i];
+                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Update", SETTINGS_ROW_PLUGIN_UPDATE,
+                    "Register the newer source version in settings.txt. No native code is downloaded.");
+            }
+        }
+        if (!anyInstalled)
+            AddSettingsRow(page, SETTINGS_VIEW_LINE, "No plugins installed").status =
+                "Enable community sources and add a source to discover plugins.";
+    }
+
     if (page.section == SETTINGS_SECTION_ABOUT)
     {
         // The version, and whether there's a newer one.
@@ -19271,6 +19885,8 @@ static bool SettingsHelperChanged(const SettingsPage &page)
     // The cache's size, once it's been measured.
     if (page.section == SETTINGS_SECTION_ASSETS)
         return page.cacheShown != g_cacheGeneration;
+    if (page.section == SETTINGS_SECTION_PLUGINS)
+        return page.sourceRevision != CommunitySourcesRevision();
     if (page.section != SETTINGS_SECTION_GENERAL)
         return false;
     char pcName[64];
@@ -19670,6 +20286,56 @@ static SettingsOutcome RunSettingsRow(SettingsRow row, int arg, Library &lib, ch
 
     switch (row)
     {
+    case SETTINGS_ROW_SOURCE_TOGGLE:
+        if(ToggleCommunityPlugins()) outcome.rescanLibrary=true;
+        break;
+    case SETTINGS_ROW_SOURCE_EDIT: EditCommunitySource(arg); break;
+    case SETTINGS_ROW_SOURCE_REFRESH:
+        RefreshCommunitySource(arg);
+        break;
+    case SETTINGS_ROW_SOURCE_REMOVE:
+        if(!SaveCommunitySource(arg,"")) ShowMessageUI("Not saved","Could not remove source.",NULL);
+        break;
+    case SETTINGS_ROW_SOURCE_INSTALL:
+    {
+        const int slot = arg / OmniPlugins::CommunityOfferMax;
+        const int offerIndex = arg % OmniPlugins::CommunityOfferMax;
+        if (arg >= 0 && slot >= 0 && slot < OmniPlugins::CommunitySourceCount)
+        {
+            OmniPlugins::CommunityOffer offer;
+            bool found = false;
+            EnterCriticalSection(&g_communityLock);
+            const CommunitySource &src = g_communitySources[slot];
+            if (src.state == SOURCE_READY && !src.running && offerIndex >= 0 &&
+                offerIndex < src.offers.count)
+            {
+                offer = src.offers.items[offerIndex];
+                found = true;
+            }
+            LeaveCriticalSection(&g_communityLock);
+            if (found)
+                ChangePlugin(offer.id, offer.name, OmniPlugins::InstallCommunityPlugin, offer.version);
+        }
+        break;
+    }
+    case SETTINGS_ROW_PLUGIN_REMOVE:
+        if (OmniPlugins::ValidPluginIndex(g_pluginSettings, arg) &&
+            ChangePlugin(g_pluginSettings.plugins[arg].id, 0, OmniPlugins::UninstallPlugin))
+            outcome.rescanLibrary = true;
+        break;
+    case SETTINGS_ROW_PLUGIN_UPDATE:
+        if (OmniPlugins::ValidPluginIndex(g_pluginSettings, arg) &&
+            ChangePlugin(g_pluginSettings.plugins[arg].id, 0, OmniPlugins::UpdatePlugin))
+            outcome.rescanLibrary = true;
+        break;
+    case SETTINGS_ROW_PLUGIN_TOGGLE:
+        if (OmniPlugins::ValidPluginIndex(g_pluginSettings, arg))
+        {
+            const OmniPlugins::PluginRecord &p = g_pluginSettings.plugins[arg];
+            if (ChangePlugin(p.id, 0, p.enabled ? OmniPlugins::DisablePlugin : OmniPlugins::EnablePlugin))
+                outcome.rescanLibrary = true;
+        }
+        break;
     case SETTINGS_ROW_GAMES_FOLDER: ChangeGamesFolder(lib, gamesPath, gamesPathSize, outcome); break;
     case SETTINGS_ROW_ADDONS_DRIVE: ChangeAddOnsDrive(lib, gamesPath, outcome); break;
     case SETTINGS_ROW_OG_INSTALL:   ChangeOgInstallFolder(lib, gamesPath, outcome); break;
@@ -23375,7 +24041,14 @@ static void PlayLibraryGame(const InstalledGame &listed)
         return;
     if (game.contentType == GOD_CONTENT_XBOX_ORIGINAL && !XboxEmulatorReady(game.titleId))
         return;
-    if (!ConfirmTrainerLaunch(game))
+    const char *pluginBlocked = PluginLaunchBlockReason(game);
+    if (pluginBlocked)
+    {
+        ShowMessageUI(IsPluginNetworkGame(game) ? "Network game unavailable" : "Plugin launch blocked",
+                      pluginBlocked, NULL);
+        return;
+    }
+    if (!IsPluginManagedGame(game) && !ConfirmTrainerLaunch(game))
         return;
     if (!ConfirmLeaving())
         return;
@@ -24215,7 +24888,7 @@ static bool PickGamesFolder(const char *name, const char *gamesPath, bool asFold
     for (int i = 0; i < g_libraryFolders.count && count < MAX_LIBRARY_FOLDERS; ++i)
     {
         const char *path = g_libraryFolders.paths[i];
-        if (IsDiscPath(path) || !FolderExistsRecently(path))
+        if (IsDiscPath(path) || IsPluginNetworkFolder(path) || !FolderExistsRecently(path))
             continue;
         char where[MAX_TEXT_LENGTH];
         if (asFolder)
@@ -25551,7 +26224,7 @@ static void PublishSidebar(const Shell &shell, const Library &lib)
 
     // Settings lists its sections in the pages' place.
     for (int s = 0; s < SETTINGS_SECTION_COUNT; ++s)
-        kSettingsSectionNames[s] = Tr(kSettingsSectionIds[s]);
+        kSettingsSectionNames[s] = s == SETTINGS_SECTION_PLUGINS ? "Plugins" : Tr(kSettingsSectionIds[s]);
     sidebar.sections = kSettingsSectionNames;
     sidebar.sectionCount = shell.page == SHELL_PAGE_SETTINGS ? SETTINGS_SECTION_COUNT : 0;
     sidebar.section = shell.settings.section;
@@ -30560,6 +31233,12 @@ static bool AppSocketsAnswered(const InstalledGame &app)
 // A on an app. Returns only if it didn't start, having said so.
 static void PlayApp(const InstalledGame &app)
 {
+    const char *pluginBlocked = PluginLaunchBlockReasonForPath(app.packagePath);
+    if (pluginBlocked)
+    {
+        ShowMessageUI("Plugin launch blocked", pluginBlocked, NULL);
+        return;
+    }
     if (!AppSocketsAnswered(app))
         return;
     if (!ConfirmLeaving())
@@ -33512,8 +34191,16 @@ static bool FilesInput(Shell &shell, const UiInput &input, const char *gamesPath
         // trying a build without adding its folder anywhere.
         const char *name = L.entries[shell.filesSelected[pane]].name;
         char file[MAX_TEXT_LENGTH];
-        if (FolderChild(path, name, file, sizeof(file)) && ConfirmLeaving())
+        if (FolderChild(path, name, file, sizeof(file)))
         {
+            const char *pluginBlocked = PluginLaunchBlockReasonForPath(file);
+            if (pluginBlocked)
+            {
+                ShowMessageUI("Plugin launch blocked", pluginBlocked, NULL);
+                return true;
+            }
+            if (!ConfirmLeaving())
+                return true;
             dprintf("Starting from Files: %s\n", file);
             RenderLaunchFrame(Tr(STR_STARTING), name, 0);
             LaunchApp(file);
@@ -37252,6 +37939,7 @@ int main()
     const bool justTurnedOn = ConsoleJustTurnedOn();
 
     const bool firstStart = WriteNewUserDefaults();
+    ApplyPluginSettings();
     g_coversHeld = SetupHoldsCovers(firstStart);
 
     // The network stack, kept up for the session, and the network as the app
@@ -37436,7 +38124,19 @@ int main()
         const int cached =
             LoadLibraryCache(folders, lib.games, MAX_INSTALLED_GAMES, lib.folderFound, g_libraryFolders.count);
         if (cached >= 0)
+        {
             memcpy(&lib.folders, &g_libraryFolders, sizeof(lib.folders));
+            // Older builds saved reachability in titles in Library.cache.
+            // Remove that transient suffix before it can become a game name.
+            const char *suffix = " (NetISO offline)";
+            for (int i = 0; i < cached; ++i)
+            {
+                char *name = lib.games[i].displayName;
+                const size_t len = strlen(name), end = strlen(suffix);
+                if (IsPluginNetworkGame(lib.games[i]) && len >= end && strcmp(name + len - end, suffix) == 0)
+                    name[len - end] = '\0';
+            }
+        }
         if (cached >= 0 && !AutoScanOn())
         {
             // Started from as it is; Settings' Scan now reads the drive.

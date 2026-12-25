@@ -9362,9 +9362,16 @@ static const char *ItemName(const LibraryItems &it, int item)
     if (ItemIsDisc(it, item))
         return it.view->discName != NULL ? it.view->discName : "";
     const int game = ItemGameIndex(it, item);
-    if (it.view->names != NULL && it.view->names[game] != NULL)
-        return it.view->names[game];
-    return it.view->games[game].displayName;
+    const char *name = it.view->names != NULL && it.view->names[game] != NULL ?
+        it.view->names[game] : it.view->games[game].displayName;
+    const char *network = PluginNetworkName(it.view->games[game]);
+    if (!network || !*network)
+        return name;
+    static char label[256];
+    _snprintf(label, sizeof(label), "%.200s (%s%s)", name, network,
+        PluginGameOffline(it.view->games[game]) ? " offline" : "");
+    label[sizeof(label)-1] = '\0';
+    return label;
 }
 
 // A disc with no box art yet: a disc, drawn from circles, on a dark green tile.

@@ -18,6 +18,7 @@ DESCRIPTION : Starting games and other apps. See Launch.h.
 #include "LibraryCache.h"  // FinishLibraryCacheWrite, before leaving
 #include "GameMarks.h"     // LaunchFileFor, issue #70
 #include "FolderGames.h"   // FolderGameExecutable: a port's own .xex, issue #124
+#include "../plugins/PluginRegistry.h" // source-level launch extensions
 
 // NTSTATUSes, which xtl.h doesn't define.
 extern "C" LONG XexGetModuleHandle(PSZ moduleName, PHANDLE outHandle);
@@ -206,12 +207,180 @@ static void LaunchIndieGame(const InstalledGame &game)
     dprintf("[launch] the loader refused the XNA launcher\n");
 }
 
+// Settings is the sole owner of persisted plugin switches. Only the
+// synchronous dashboard launch path reads this in-memory snapshot.
+static OmniPlugins::PluginState g_pluginState;
+
+void ConfigureLaunchPlugins(const OmniPlugins::PluginState &state)
+{
+    g_pluginState = state;
+}
+
+static OmniPlugins::Services PluginServices()
+{
+    OmniPlugins::Services services;
+    memset(&services, 0, sizeof(services));
+    services.isFile = IsFile;
+    services.networkReachable = NULL;
+    return services;
+}
+
+static const OmniPlugins::PluginDescriptor *PluginForFolder(const char *folder)
+{
+    if (!folder)
+        return NULL;
+    const OmniPlugins::Request request = { folder };
+    const OmniPlugins::PluginDescriptor *plugins = OmniPlugins::BuiltInPlugins();
+    for (int i = 0; i < OmniPlugins::BuiltInPluginCount(); ++i)
+        if (OmniPlugins::ValidDescriptor(plugins[i]) && plugins[i].claims && plugins[i].claims(request))
+            return &plugins[i];
+    return NULL;
+}
+
+bool IsPluginManagedGame(const InstalledGame &game)
+{
+    const OmniPlugins::Request request = { game.packagePath };
+    return game.folder && OmniPlugins::ManagedFolder(
+        request, OmniPlugins::BuiltInPlugins(), (size_t)OmniPlugins::BuiltInPluginCount());
+}
+
+const char *PluginNetworkName(const InstalledGame &game)
+{
+    if (!game.folder)
+        return NULL;
+    const OmniPlugins::PluginDescriptor *d = PluginForFolder(game.packagePath);
+    if (!d || d->networkIdentity == OmniPlugins::NetworkNone)
+        return NULL;
+    return d->networkName;
+}
+
+bool IsPluginNetworkGame(const InstalledGame &game)
+{
+    return PluginNetworkName(game) != NULL;
+}
+
+bool IsPluginNetworkFolder(const char *folder)
+{
+    if (!folder)
+        return false;
+    const OmniPlugins::Request request = { folder };
+    return OmniPlugins::NetworkManagedFolder(
+        request, OmniPlugins::BuiltInPlugins(), (size_t)OmniPlugins::BuiltInPluginCount());
+}
+
+bool PluginGameOffline(const InstalledGame &game)
+{
+    if (!game.folder)
+        return false;
+    const OmniPlugins::PluginDescriptor *d = PluginForFolder(game.packagePath);
+    if (!d || d->networkIdentity == OmniPlugins::NetworkNone)
+        return false;
+    return false; // no network probe is compiled into the core build
+}
+
+static OmniPlugins::LaunchPlan PreparePluginLaunch(const InstalledGame &game)
+{
+    if (!game.folder)
+        return IsPluginNetworkFolder(game.packagePath) ?
+            OmniPlugins::BlockedPlan(0, "Network shares support folder games only.") : OmniPlugins::EmptyPlan();
+    const OmniPlugins::Request request = { game.packagePath };
+    const OmniPlugins::Services services = PluginServices();
+    return OmniPlugins::ResolveBuiltInLaunch(request, services, g_pluginState);
+}
+
+const char *PluginLaunchBlockReason(const InstalledGame &game)
+{
+    const OmniPlugins::LaunchPlan plan = PreparePluginLaunch(game);
+    return plan.action == OmniPlugins::BlockLaunch ? plan.reason : NULL;
+}
+
+// The folder that holds a file path, for the provider preflight below.
+static bool ParentFolderOfFile(const char *file, char *out, size_t outSize)
+{
+    if (!file || !out || outSize < 8)
+        return false;
+    out[0] = '\0';
+    const char *slash = strrchr(file, '\\');
+    if (!slash || slash == file)
+        return false;
+    const size_t len = (size_t)(slash - file);
+    // Need "D:\X" at least: a root folder is not a game folder.
+    if (len < 4 || len >= outSize || file[len - 1] == ':')
+        return false;
+    memcpy(out, file, len);
+    out[len] = '\0';
+    return true;
+}
+
+static OmniPlugins::LaunchPlan PreparePathPluginLaunch(const char *file)
+{
+    char folder[OmniPlugins::PathCapacity];
+    if (!ParentFolderOfFile(file, folder, sizeof(folder)))
+        return IsPluginNetworkFolder(file) ?
+            OmniPlugins::BlockedPlan(0, "Invalid network game path.") : OmniPlugins::EmptyPlan();
+    const OmniPlugins::Request request = { folder };
+    const OmniPlugins::Services services = PluginServices();
+    return OmniPlugins::ResolveBuiltInLaunch(request, services, g_pluginState);
+}
+
+const char *PluginLaunchBlockReasonForPath(const char *file)
+{
+    const OmniPlugins::LaunchPlan plan = PreparePathPluginLaunch(file);
+    if (plan.action == OmniPlugins::BlockLaunch)
+        return plan.reason;
+    if (plan.action == OmniPlugins::LaunchDefaultXex && _stricmp(file, plan.executable) != 0)
+        return "A network game can only start through its default.xex.";
+    return NULL;
+}
+
+static void LaunchProviderExecutable(const OmniPlugins::LaunchPlan &plan)
+{
+    if (plan.networkIdentity == OmniPlugins::NetworkConnectX)
+    {
+        // ConX:/ConnX: belongs to the installed system driver or the boot
+        // host; explicitly use its alias, never remount it to a guessed object.
+        FinishLibraryCacheWrite(5000);
+        LogFlush();
+        XLaunchNewImage(plan.executable, 0);
+        dprintf("[launch] ConnectX loader refused the mounted path\n");
+        return;
+    }
+    LaunchByDriveName(plan.executable);
+    LaunchExecutable(plan.executable);
+}
+
 void LaunchInstalledGame(const InstalledGame &game)
 {
+    if (!game.folder && IsPluginNetworkFolder(game.packagePath))
+    {
+        dprintf("[launch] refused a network content package\n");
+        return;
+    }
     if (IsIndieGame(INDIE_GAMES_TITLE_ID, game.contentType) && !game.folder)
     {
         LaunchIndieGame(game);
         return;
+    }
+    // External launcher folders have their own start contract. In particular,
+    // do not attach a trainer to a stamped NetISO launcher or replace its
+    // default.xex with a game-specific executable override.
+    if (game.folder)
+    {
+        const OmniPlugins::LaunchPlan plan = PreparePluginLaunch(game);
+        if (plan.action == OmniPlugins::BlockLaunch)
+        {
+            dprintf("[launch] plugin %s blocked launch: %s\n",
+                    plan.provider ? plan.provider : "unknown",
+                    plan.reason ? plan.reason : "unknown reason");
+            LogFlush();
+            return;
+        }
+        if (plan.action == OmniPlugins::LaunchDefaultXex)
+        {
+            dprintf("[launch] provider %s: %s\n", plan.provider, plan.executable);
+            LaunchProviderExecutable(plan);
+            return;
+        }
     }
     StartTrainerFor(game.titleId, game.displayName);
     if (game.folder)
@@ -256,6 +425,31 @@ void LaunchApp(const char *path)
 {
     if (EndsWith(path, ".xex") || EndsWith(path, ".xbe"))
     {
+        // A program inside a provider-managed folder (Hdd1:\NetISO tiles)
+        // follows the same guard as a library launch, so Files and the app
+        // launcher cannot start a tile while its plugin is disabled.
+        const OmniPlugins::LaunchPlan plan = PreparePathPluginLaunch(path);
+        if (plan.action == OmniPlugins::BlockLaunch)
+        {
+            dprintf("[launch] plugin %s blocked launch: %s\n",
+                    plan.provider ? plan.provider : "unknown",
+                    plan.reason ? plan.reason : "unknown reason");
+            LogFlush();
+            return;
+        }
+        if (plan.action == OmniPlugins::LaunchDefaultXex)
+        {
+            if (_stricmp(path, plan.executable) != 0)
+            {
+                dprintf("[launch] plugin %s blocked launch: %s is not the tile launcher\n",
+                        plan.provider ? plan.provider : "unknown", path);
+                LogFlush();
+                return;
+            }
+            dprintf("[launch] provider %s: %s\n", plan.provider, plan.executable);
+            LaunchProviderExecutable(plan);
+            return;
+        }
         // An app like RetroArch is a launcher that starts its cores through
         // game:\ - which went back to the stock dashboard when it was started
         // by its device's path. By its drive's name first, then that.
@@ -264,6 +458,11 @@ void LaunchApp(const char *path)
     }
     else
     {
+        if (IsPluginNetworkFolder(path))
+        {
+            dprintf("[launch] refused a network content package\n");
+            return;
+        }
         LaunchPackage(path, "default.xex");
     }
 }

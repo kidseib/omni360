@@ -23,3 +23,7 @@ Sadly, there is extremely little information around creating native Xbox 360 pro
   * Try to determine whether the error message is an error in the code, or an error in the build system. If you have not edited the code, something is likely incorrectly configured.
 * The program crashed when running it on the Xbox
   * Use Xbox Watson to determine which part of the code likely caused the error
+
+
+## Experimental fork build handoff
+For a Windows agent without an Xbox: use the authorized VS2010/XDK toolchain, `Release | Xbox 360`, and `tools/build_plugin_preview.ps1`. It stages a fresh XEX only after successful MSBuild and a magic check, logs source commit and hash, and never deploys. See `docs/dev/LOCAL-AGENT-MISSION.md`. A build does not establish console compatibility.
