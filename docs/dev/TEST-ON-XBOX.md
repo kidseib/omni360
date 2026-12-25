@@ -2,9 +2,13 @@
 
 Status: source built after pass 17. Merged `origin/master` (`f1850d8`, Josh's
 preview.5 plugin work) and upstream `JustGillin/omni360` master (`24ebe22`,
-`0.44.0-beta`). Version string: `0.44.0-plugin-preview.6`. Build details
-(filename, size, SHA256, merged commit) are in the delivery message and
-`BUILD-INFO.txt`.
+`0.44.0-beta`). Version string: `0.44.0-plugin-preview.6`.
+
+Candidate: `Omni360.xex`, 22,466,560 bytes, SHA256
+`FF8302F17000A0CE1818072A0C3B5C7174407A2CB4A825D22E0AE7C2912D6922`, built
+on 2026-12-24 with VS2010 Ultimate + XDK 2.0.21256.3 from source commit
+`38aef71` on `master`; `BUILD-INFO.txt` matches that commit. Final docs
+commit follows it (docs only).
 
 Changes since preview.5:
 - The old `game:\\connectx.cred` XOR password file is **gone**. Nothing reads
