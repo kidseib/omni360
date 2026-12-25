@@ -1,3 +1,98 @@
+## Pass 18 candidate — network library locations (physical Xbox tests still required)
+
+Status: source built after pass 18. Version string: `0.44.0-plugin-preview.7`.
+
+Candidate: `Omni360.xex`, 22,466,560 bytes, SHA256
+`809E960F7331D98B8010318A765640B9FAC03553C1B9DE1E4261053D4FD9D36C`, built
+on 2026-12-24 (UTC 2026-12-25) with VS2010 Ultimate + XDK 2.0.21256.3 from
+source commit `9d0bb39` on `master`; `BUILD-INFO.txt` matches that commit.
+Final docs commit follows it (docs only).
+
+What changed since preview.6:
+- Settings → Library → **Network locations**: Add network location accepts
+  `ConX:` or a folder such as `ConX:\Games`; each is saved as its own
+  `network-games-path:` line in `settings.txt`. Rows list **Rescan**, **Edit**
+  and **Remove** and show **Connected**, **share not connected**, or the plain
+  host message `no ConX: drive: a ConnectX host (Aurora/FSD plugin, or the Omni
+  host once built) must be running` when no `ConX:` drive exists.
+- Extracted Xbox 360 games on those locations are found by `default.xex`
+  through the same metadata reader as local folder games. Several games per
+  share, nested folders and rescans work; a folder with no readable
+  `default.xex` (for example half copied) is not listed.
+- Network games appear in the normal game library beside local games with the
+  same sort, filters, search and detail page, and a visible `(ConnectX)` tag.
+  A local copy of the same game is preferred over the network copy.
+- Launch uses the recorded network folder's `default.xex`; if the share or file
+  is gone it shows a plain message and stays in the dashboard. Omni never
+  creates, changes or disconnects a mount it did not create.
+- Network locations scan and launch even when the ConnectX plugin switch is
+  off. NetISO and local scans are unchanged.
+- Native ConnectX SMB mount is still **BLOCKED** (see
+  `docs/dev/CONNECTX-MOUNT-MISSION.md`). This build uses any `ConX:` mount an
+  existing host has already created; it does not mount SMB itself.
+
+PC tests already passed for this source: nine C++03 host tests
+(`network_library_test` is new), the community catalog test, the NetISO PC
+self-test and bridge tests, and the doc link check. These prove the model,
+scanner, merge rules and plain messages on a PC; they do **not** prove SMB
+reads, artwork loading or launch from a share on an Xbox.
+
+### Windows 11 share before Xbox testing
+
+Follow the kit's `WINDOWS-11-SHARE.md` (and `docs/dev/CONNECTX-NETISO.md`):
+SMB1 enabled on an isolated private LAN, a local account with a password,
+`D:\XboxShare` shared read-only with extracted game folders such as
+`D:\XboxShare\Example\default.xex`, Private profile and TCP 445 allowed.
+The share must be mounted as `ConX:` by an existing ConnectX host (Aurora/FSD
+plugin or another already-working mount). Omni does not mount it.
+
+### Tests on the Xbox
+
+Use a separate dashboard folder; back up `settings.txt` and `launch.ini`
+privately. Do not change DashLaunch, Aurora, drivers or NAND.
+
+1. Copy the new XEX to a new folder such as
+   `Hdd1:\Apps\Omni360Preview7\Omni360.xex` and launch it manually. About
+   must show `v0.44.0-plugin-preview.7`. Confirm `launch.ini`, Aurora and
+   driver files are unchanged.
+2. With no `ConX:` host running, open Settings → Library. The Network
+   locations section must show the plain message `no ConX: drive: a ConnectX
+   host (Aurora/FSD plugin, or the Omni host once built) must be running`.
+   Add network location `ConX:\Games`: the location is added and its row
+   shows the same host reason (or `share not connected` if a root exists but
+   the folder is missing). Local games, the library list and NetISO must still
+   scan/work.
+3. Start the existing ConnectX host and confirm `ConX:` is readable on the
+   Xbox. Return to Settings → Library; the location row must show
+   **Connected** (or rescan it with **Rescan**).
+4. Put at least one valid extracted game folder in the share, for example
+   `ConX:\Games\Example\default.xex`, and optionally a second nested game.
+   Select **Rescan** (or Scan now). Expect the games in the normal game
+   library beside local games, with their normal titles/covers and a visible
+   `(ConnectX)` tag. Check search, sort/filter and the game detail page work
+   for a network game. Check a game present both locally and on the share is
+   listed once, from the local copy.
+5. Add a half-copied test folder without a readable `default.xex` next to a
+   valid game, rescan, and confirm it is not listed. Remove a valid game from
+   the share, rescan, and confirm its entry disappears.
+6. Launch the network game with **A** from the library (normal launch). Its
+   `default.xex` starts and its own assets/levels load from the share (watch
+   for missing textures/audio or an immediate return to dashboard; report what
+   you see). Return to Omni and check the game's records still know the
+   network location without a full rescan.
+7. Disconnect/stop the share or remove the game's file, then try to launch it
+   from the library. Expect a plain message (`share not connected`, or that
+   `default.xex` is missing) and to stay in the dashboard. Confirm Omni did
+   not alter the mount or any driver/launch.ini files.
+8. Edit the location to another valid path (for example `ConX:`) and rescan;
+   remove the location and confirm its games leave the library while local
+   games and NetISO are untouched. Restart Omni and confirm added network
+   locations persist in `settings.txt` as `network-games-path:` lines.
+9. Report PASS/FAIL/NOT TESTED for each step, the console/exploit version,
+   whether the host was Aurora/FSD/other, and any exact message shown. Redact
+   passwords and private paths. Hardware tests are yours; no agent console is
+   available.
+
 ## Pass 17 candidate — merged master, session-only credentials (physical Xbox tests still required)
 
 Status: source built after pass 17. Merged `origin/master` (`f1850d8`, Josh's

@@ -241,3 +241,31 @@ mount was added.
   (`XexLoadImage` from a title thread returns `0xC0000022`); auth needs
   unreleased host callback glue; config is NAND-backed and SMB1-only. Connect
   keeps failing with the explicit reason.
+
+## Pass 18 network library locations (2026-12-24)
+
+- Added `plugins/connectx/NetworkLibrary.h`: network library location model
+  (`ConX:` / `ConX:\Games`), `network-games-path:` settings persistence with a
+  clear network flag, availability classification with plain words
+  (`share not connected`, no-`ConX:` host detector message), and an
+  extracted-game scanner using the same metadata callback shape as local
+  folder games. Version is `0.44.0-plugin-preview.7`.
+- Settings → Library lists network locations with Rescan, Edit and Remove,
+  shows availability in each row, and shows the plain host message when no
+  `ConX:` drive exists. The ConnectX plugin row also shows that detector when
+  no host is mounted.
+- Scanned network games become ordinary library entries (`InstalledGame.folder`
+  with the recorded `ConX:` folder path), carrying the existing `(ConnectX)`
+  tag, merged with local games so a local copy is preferred. ConnectX network
+  locations scan and launch even with the plugin switch off; NetISO stays
+  independent.
+- Launch uses the recorded folder's `default.xex`, checks live availability
+  and returns to the dashboard with a plain message when the share or file is
+  missing. It never creates or changes a mount.
+- New host test `plugins/tests/network_library_test.cpp` covers add, persist,
+  duplicate, remove, unavailable share/no host reasons, scanner valid/nested/
+  several/missing default.xex/half-copied/unreadable root/rescan, merge/tag/
+  search/detail/launch-path expectations. Existing host tests stay green.
+- Native SMB mount remains blocked (same evidence as passes 16/17). The host
+  tests do not prove real `ConX:` reads, streaming, artwork loading or launch
+  on a console; Josh's checklist is in `TEST-ON-XBOX.md` and the preview.7 kit.

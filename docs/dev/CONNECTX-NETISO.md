@@ -46,6 +46,39 @@ settings are shared dashboard settings, not per-profile appearance settings.
   Xbox and compatible driver. A slow SMB call during a scan or launch may
   still block; the mount probe is independent of the dashboard draw loop.
 
+### Network library locations (pass 18)
+
+An existing `ConX:` mount can be used without enabling the ConnectX plugin.
+Settings → Library → **Network locations** adds one or more paths (`ConX:` or
+`ConX:\Games`), each saved as a `network-games-path: <path>` line in
+`settings.txt` (with `|depth` only when it is not the default 3). The row lists
+**Rescan**, **Edit** and **Remove**, and shows **Connected**, **share not
+connected**, or, when no host has mounted the drive,
+`no ConX: drive: a ConnectX host (Aurora/FSD plugin, or the Omni host once built) must be running`.
+
+Each location is scanned for extracted game folders with `default.xex` up to
+the selected depth; several games per share and nested folders work, and a
+rescan removes games that are gone. Metadata comes from the same
+`GodReadExecutableFile` path as local folder games, so titles and artwork
+match. A folder with no readable `default.xex` (for example half copied) is not
+listed. Network entries use the normal library list, sort, filter, search,
+detail page and launch; they carry the `(ConnectX)` tag. A local copy wins
+when the same game is in both places. Their library records keep the network
+folder path so cache-backed relaunches do not rescan from scratch, and a new
+or removed location changes the cache key.
+
+Launch verifies the share/folder live, runs the recorded folder's
+`default.xex`, and returns to the dashboard with a plain message
+(`share not connected`, or that `default.xex` is missing) if the share or file
+is gone. It never mounts, remounts, disconnects or otherwise changes a mount
+Omni did not create. Missing network locations are skipped during scanning and
+do not stop local folders or NetISO.
+
+The model, detector and scanner are in
+`plugins/connectx/NetworkLibrary.h`, with host tests in
+`plugins/tests/network_library_test.cpp`. Native SMB mounting remains blocked
+as below; PC host tests do not prove SMB reads or launch on a console.
+
 ### Native mount blocker (pass 16/17 evidence)
 
 The installed ConnectX module exposes 24 exports only (`CxGetVersion`,
