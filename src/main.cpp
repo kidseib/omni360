@@ -4337,6 +4337,7 @@ static bool WritePluginSettingToFile(const char *key, const char *value)
 // Reloaded at startup and after every toggle, so the switches in settings.txt
 // are the only source of truth and survive a relaunch.
 static void ConnectXLibraryRoot(char *out, size_t size);
+static void ConnectXRefreshCredentialState();
 
 static void ApplyPluginSettings()
 {
