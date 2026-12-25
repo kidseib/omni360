@@ -254,10 +254,7 @@ try {
     )
     $info | Set-Content -Encoding UTF8 (Join-Path $out 'BUILD-INFO.txt')
     Write-Host "XEX2 magic OK. Title ID: $titleId. Bytes: $((Get-Item -LiteralPath $candidate).Length). SHA256: $($hash.Hash)"
-    $pc = New-Item -ItemType Directory -Path (Join-Path $out 'PC-Bridge')
-    foreach ($name in @('OmniNetISO.py', 'START-OMNI-NETISO.cmd', 'TEST-OMNI-NETISO.cmd', 'README.md', 'test_bridge.py')) {
-        Copy-Item -LiteralPath (Join-Path $repo "plugins\netiso\pc\$name") -Destination $pc.FullName
-    }
+    # The NetISO PC bridge moved to the community plugins repo in pass 21.
     foreach ($doc in @('TEST-ON-XBOX.md', 'XDK-READY.md')) {
         Copy-Item -LiteralPath (Join-Path $repo "docs\dev\$doc") -Destination $out
     }
