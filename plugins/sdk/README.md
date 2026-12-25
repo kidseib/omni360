@@ -3,18 +3,20 @@
 This is a compile-time, C++98, trusted source SDK, not a runtime plugin loader
 or ABI for third-party XEXs. See `PluginHost.h` and `LaunchProvider.h`.
 
-Omni360 ships no bundled plugins and no bundled plugin catalog. The compiled
-registry (`../PluginRegistry.h`) holds only the two built-in network providers,
-NetISO and ConnectX. Plugin offers come from user-added community catalog
-sources; see [catalog v1](../catalog/README.md). The old sample plugins are
-not compiled into Omni360.
+Omni360 ships no bundled plugins and no bundled plugin catalog, and the core
+dashboard compiles no plugin providers. `../PluginRegistry.h` starts with no
+descriptors; an embedding build can call `RegisterPluginDescriptor` with
+trusted descriptor code. Plugin offers come from user-added community catalog
+sources (`delivery: "source"`); see [catalog v1](../catalog/README.md).
+ConnectX, NetISO and the other plugins live in the separate community plugins
+repository: https://github.com/kidseib/omni360-community-plugins
 
 A plugin defines a `PluginDescriptor` with version, sizeof, unique id, display
 strings, unique settings key (including `": "`), default enable state (off),
 optional paired claims/provider functions, optional synchronous diagnostic
-callback, and an explicit network identity. Register it in
-`../PluginRegistry.h` and add to `BuiltinPlugin`. Metadata drives Settings >
-Plugins. Installation from a source registers the compiled provider (off);
+callback, and an explicit network identity. Register it with `RegisterPluginDescriptor` in the build that embeds it.
+Metadata drives Settings > Plugins; installation from a source records the
+plugin from the catalog (off);
 Enable is separate. Lifecycle values in `settings.txt` are `not-installed`,
 `off`, `yes`, `community-off` or `community-on`, reloaded by
 `LoadPluginSettings` and written through `ApplyPluginAction`. A newer catalog
@@ -49,11 +51,11 @@ version in `plugin-<id>-version: ` and never downloads code. Existing explicit
 - Diagnostic results contain a bool and static message and run only when the
   plugin is enabled.
 
-See `../netiso/NetIsoLaunchProvider.h` for the launcher adapter;
-`../connectx/ConnectXLaunchProvider.h` for the extracted folder adapter;
-`../connectx/ConnectXConfig.h` for ConnectX settings validation; and
-`../connectx/ConnectXMount.h` for the marked native mount seam (not
-implemented until the verified interface answers `docs/dev/XDK-QUESTIONS.md`).
+The provider implementations are in the community plugins repository:
+`plugins/netiso/NetIsoLaunchProvider.h` (launcher adapter),
+`plugins/connectx/ConnectXLaunchProvider.h` (extracted folder adapter),
+`plugins/connectx/ConnectXConfig.h` (settings validation) and
+`plugins/connectx/ConnectXMount.h` (marked native mount seam).
 Do not load native binaries from untrusted manifests. Native code must be
 reviewed and rebuilt with the authorized Xbox 360 toolchain. The console UI is
 in `Omni360.xex`; the latest hardware-confirmed build is

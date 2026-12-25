@@ -7867,39 +7867,6 @@ static void DropDiscFromName(char *name)
 }
 
 
-// Reads an extracted network game's metadata through the same GodConvert
-// path local folder games use, so titles, title IDs and artwork match. A
-// default.xex that GodConvert cannot read (a half-copied folder, or a file
-// that is not an Xbox 360 executable) is not listed.
-static bool ReadNetworkGameMetadata(const char *folder, const char *exe,
-                                    OmniPlugins::NetworkExtractedGame *out, void *context)
-{
-    (void)context;
-    GodTitleInfo info;
-    memset(&info, 0, sizeof(info));
-    const GodResult result = GodReadExecutableFile(exe, &info);
-    if (result != GOD_OK)
-        return false;
-    memset(out, 0, sizeof(*out));
-    out->titleId = info.titleId;
-    out->contentType = info.contentType;
-    out->mediaId = info.mediaId;
-    out->discNumber = info.discNumber;
-    out->discCount = info.discCount;
-    if (info.name[0] != '\0')
-    {
-        _snprintf(out->displayName, sizeof(out->displayName), "%s", info.name);
-        out->displayName[sizeof(out->displayName) - 1] = '\0';
-    }
-    else
-    {
-        const char *slash = strrchr(folder, '\\');
-        _snprintf(out->displayName, sizeof(out->displayName), "%s", slash ? slash + 1 : folder);
-        out->displayName[sizeof(out->displayName) - 1] = '\0';
-    }
-    return true;
-}
-
 // One library folder's games into the list: its packages - a Content
 // folder's - then its extracted games' folders. How many it added.
 static int ScanLibraryFolder(Library &lib, const char *path, int depth)

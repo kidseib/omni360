@@ -2,6 +2,16 @@
 
 This changelog covers the plugin-preview fork builds on `master` (kidseib/omni360). Upstream release notes are separate.
 
+## Pass 21 - plugin repo split (2026-12-25)
+
+### Changed
+- **Plugin code moved out of the core.** ConnectX (`plugins/connectx`), NetISO and its PC bridge (`plugins/netiso`), the `OmniConnectXHost.xex` boot host source/docs (`native/omni-connectx-host`) and the provider tests moved to `kidseib/omni360-community-plugins` commit `e717db7`. That repository now has per-plugin manifests with files, SHA256 hashes and delivery rules, an updated README and `catalog.json` with `delivery: "source"`.
+- **Core plugin host is source-plugin based.** `plugins/PluginRegistry.h` keeps plugin records (id, name, version, installed/enabled/community) and lifecycle; the core registers no descriptors. A build can still register trusted descriptor code with `RegisterPluginDescriptor`. Settings > Plugins lists source offers, installs/removes records and stores `plugin-<id>: ` and `plugin-<id>-version: ` keys in `settings.txt`.
+- **Catalog client.** `plugins/catalog/CommunityCatalog.h` accepts schema v1, SDK v2 and `delivery: "source"` with up to 16 offers (id, version, optional name); URLs, download fields, `files` and duplicates are still rejected.
+- **Core XEX.** The ConnectX settings screen, host client, network locations and NetISO/ConnectX launch-provider probes were removed from `src/main.cpp` and `src/Launch.cpp`; folder games and NetISO tiles under `Hdd1:\NetISO` still launch as ordinary folder games. Themes and profile looks are unchanged.
+- **Tests.** `launch_provider_test`, `plugin_host_test`, `plugin_installer_test`, `community_catalog_test`, `profile_look_test` and `catalog_contract_test.py` updated for source plugins; all pass.
+- **Docs.** README, Setup Guide, how-it-works, project-layout, `plugins/sdk/README.md` and `plugins/catalog/README.md` updated. The GitHub handoff is `C:\work\omni360-build\GITHUB-HANDOFF.md` (not in git).
+
 ## 0.44.0-plugin-preview.8 — Pass 20 boot-safe host, Pass 19 OmniConnectXHost boot host client
 
 ### Pass 20 fixes (docs and host source only; no Omni code change, version stays preview.8)
