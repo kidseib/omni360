@@ -1,37 +1,49 @@
-# Manual Xbox test — Josh
+## Pass 17 candidate — merged master, session-only credentials (physical Xbox tests still required)
 
-## Pass 16 candidate — ConnectX connection UI (physical Xbox tests still required)
+Status: source built after pass 17. Merged `origin/master` (`f1850d8`, Josh's
+preview.5 plugin work) and upstream `JustGillin/omni360` master (`24ebe22`,
+`0.44.0-beta`). Version string: `0.44.0-plugin-preview.6`. Build details
+(filename, size, SHA256, merged commit) are in the delivery message and
+`BUILD-INFO.txt`.
 
-Candidate this pass: `v0.43.0-plugin-preview.5` — `Omni360.xex`,
-21,876,736 bytes, SHA256
-`EFCD70722C2F6C8168B88415720F281B00D451CF8D425D466501B836CC5C8A8A`, built
-on 2026-12-24 with VS2010 + XDK 2.0.21256.3 from source commit `769a554`
-(`master`). `BUILD-INFO.txt` in the candidate folder matches that commit.
-Native SMB mounting is BLOCKED (see `docs/dev/CONNECTX-MOUNT-MISSION.md`);
-Connect reports Error with the exact missing-API message. Do not expect
-`ConX:` to mount from this build yet.
+Changes since preview.5:
+- The old `game:\\connectx.cred` XOR password file is **gone**. Nothing reads
+  or writes it. The ConnectX password lives in session memory only; Set,
+  Connect, Disable, Remove, Clear and closing Omni wipe/clear it. Server,
+  share, folder and username may be saved in `settings.txt`; the password and
+  the words "password" value are never saved or logged.
+- Reopening Settings now retries **Failed** (`SOURCE_ERROR`) community sources
+  as well as not-yet-fetched (`SOURCE_IDLE`) sources, unless a fetch is already
+  running.
+- Native SMB mount is still **BLOCKED** (see `docs/dev/CONNECTX-MOUNT-MISSION.md`
+  and `docs/dev/XDK-QUESTIONS.md`). Connect reports the explicit
+  "native ConnectX mount is not implemented" reason. An ordinary title cannot
+  load the module (`XexLoadImage` returns `0xC0000022`); the module speaks
+  SMB1 only and reads NAND-backed config. Do not expect `ConX:` to mount from
+  this build.
 
-PC/emulator tests already passed: seven C++03 host tests (including new
-`connectx_connection_test.cpp`), Python catalog contract test, NetISO PC
-self-test, doc link check. These do not prove SMB mount or Xbox behavior.
+PC tests already passed for this source: eight C++03 host tests, the catalog
+contract test, the community catalog test, the NetISO PC self-test and bridge
+tests, and the doc link check. These do not prove SMB mount or Xbox behavior.
 
 ### Windows 11 desktop preparation (do this first)
 
-Full details and security notes: `docs/dev/CONNECTX-NETISO.md`. Summary:
+Full details and security notes: `docs/dev/CONNECTX-NETISO.md` and the kit's
+`WINDOWS-11-SHARE.md`. Summary:
 
 1. Create a local Windows account with a non-empty password (for example
-   `xboxshare`). Blank passwords and guest logons are rejected by Windows 11.
-2. Create `D:\XboxShare`, put one owned extracted game folder in it (for
-   example `Example\default.xex`). Advanced Sharing → share it; add
+   `xboxshare`). Windows 11 blocks blank passwords and guest logons.
+2. Create `D:\\XboxShare`, put one owned extracted game folder in it (for
+   example `Example\\default.xex`). Advanced Sharing → share it; add
    `xboxshare` with Read (add Change only if saves must write). Confirm the
    folder's Security tab also grants that account.
 3. Set the network profile to Private and allow File and Printer Sharing in
    Windows Firewall for Private (or an inbound TCP 445 rule for the Xbox IP).
 4. Enable optional feature **SMB 1.0/CIFS File Sharing Support** (admin
    PowerShell: `Enable-WindowsOptionalFeature -Online -FeatureName SMB1Protocol -All`).
-   The Xbox 360 ConnectX redirector is SMB1-only (NT LM 0.12); SMB2/SMB3
-   cannot work with it. Keep SMB1 on an isolated private LAN only and disable
-   it after testing with `Disable-WindowsOptionalFeature -Online -FeatureName SMB1Protocol`.
+   ConnectX is SMB1-only (NT LM 0.12); SMB2/SMB3 cannot work with it. Keep
+   SMB1 on an isolated private LAN only and disable it after testing with
+   `Disable-WindowsOptionalFeature -Online -FeatureName SMB1Protocol`.
 5. Note the PC IPv4 address (`ipconfig`), e.g. `192.168.1.50`. Optional PC
    check: `Test-NetConnection 192.168.1.50 -Port 445` must succeed.
 
@@ -41,36 +53,41 @@ Use a separate dashboard folder; back up `settings.txt` and `launch.ini`
 privately. Do not change DashLaunch, Aurora, drivers or NAND.
 
 1. Launch the new XEX from your file manager. About must show
-   `v0.43.0-plugin-preview.5`. Confirm `launch.ini`, Aurora and driver files
+   `v0.44.0-plugin-preview.6`. Confirm `launch.ini`, Aurora and driver files
    are unchanged.
-2. Settings > Plugins: ConnectX and NetISO are still off on fresh settings.
+2. Source retry: with Allow community sources on, add a source that fails
+   (for example a missing repository or PC offline). It shows **Failed** /
+   Not fetched. Reopen Settings (leave and return, or restart Omni). It must
+   retry automatically; with the network restored it must reach **Ready**.
+   Three failed sources must still be retried; no retry while one is already
+   Fetching.
+3. Settings > Plugins: ConnectX and NetISO are still off on fresh settings.
    Enable ConnectX only; NetISO stays independent.
-3. Open the ConnectX connection section. Check rows: PC address, Share name,
-   Username, Password, Connection, Last result, plus existing Folder row.
-4. Enter PC address `192.168.1.50` (or PC name ≤ 15 chars), share
-   `XboxShare`, username `PCNAME\xboxshare` or `xboxshare`. Confirm invalid
-   input is rejected with a clear message (e.g. `8.8.8.8`, `Games/Sub`).
-5. Enter the password. It must show `Saved (hidden)`; never a clear value.
-   Rename `settings.txt`/check contents: password must not appear there.
-6. Select **Test** with the PC on and SMB1 enabled: expect TCP 445 reachable
-   and `ConX: is not mounted` message (native mount blocked). Turn PC off and
-   Test again: expect the TCP 445 error message. Check `Details` shows the
-   full message and logs contain no password.
-7. Select **Connect**: status goes Connecting, then Error with the
-   missing-native-API message. `ConX:` must not appear in Files. This is the
-   expected fail-closed result for this build; record the exact message.
-8. Select **Disconnect**: status returns to Disconnected. Reconnect test.
-   Disable ConnectX while an attempt runs; no stale result may overwrite the
-   disabled state.
-9. Exit and relaunch Omni. Server, share and username must persist; Password
-   must still show `Saved (hidden)`. Select Clear: username and password are
-   removed, server/share stay. Re-enter credentials and confirm persistence.
-10. Launch a local game after using the ConnectX section; it must still work.
-11. Report PASS/FAIL/NOT TESTED for each numbered step. Actual ConX: mount,
-    folder browse, file read, disconnect/reconnect of a real mount and game
-    launch from the Windows 11 share remain NOT TESTED until a verified native
-    mount API exists. Hardware tests are yours to run; no agent console is
-    available.
+4. ConnectX rows: Connect, Disconnect, Server, Share, Folder, Username,
+   Password and Native mount. Enter Server `192.168.1.50` (or PC name), Share
+   `XboxShare`, Folder `ConX:`, Username `xboxshare`. Confirm invalid input is
+   rejected (e.g. public `8.8.8.8`, share `a/b`).
+5. Password: select Set and type the Windows password. Row must show
+   `Password: Set (this session only)`, never the password. Check
+   `settings.txt` and the game drive with FTP/file manager: no
+   `connectx.cred` file, no password text, no `connectx-password` key.
+6. Select Connect: expect the explicit native-mount-unavailable message, not
+   success. `ConX:` must not be created by Omni. Dismiss it.
+7. Select Clear on Password: row returns to `Not set`, username is removed
+   from `settings.txt`, Server/Share/Folder stay. Select Set again and type
+   the password; disable ConnectX: password clears (Set again shows `Not
+   set`). Re-enable, set it, remove the plugin: password clears. Reinstall
+   from source, set the password, close Omni: after relaunch it shows
+   `Not set` and must be entered again. Username/Server/Share/Folder persist.
+8. Select Disconnect: shows it did not start a mount and leaves any existing
+   mount alone. Confirm ConnectX off / disabled still blocks.
+9. Launch a local game after using the ConnectX section; it must still work.
+   Check System > Plugins still lists nothing bundled and NetISO works as
+   before.
+10. Report PASS/FAIL/NOT TESTED per step. Actual ConX: mount, folder browse,
+    file read, disconnect/reconnect of a real mount and game launch from the
+    Windows 11 share remain NOT TESTED until a verified native mount exists.
+    Hardware tests are yours; no agent console is available.
 
 ## Current candidate — 2026-12-24
 

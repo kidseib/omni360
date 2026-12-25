@@ -168,10 +168,12 @@ Implemented in source (`master`, preview.5):
   address, share name, username, masked password, Edit/Clear credentials,
   Connect, Test, Disconnect, status and Details. Server/share/username persist
   in `settings.txt` under `connectx-server: `, `connectx-share: `,
-  `connectx-username: `. Password persists in `game:\connectx.cred`,
-  XOR-obfuscated with a checksum (obfuscation, not strong encryption; never
-  in settings.txt or logs; Clear removes it). Existing ConX: Folder scan
-  adapter and NetISO are unchanged; plugins stay disabled by default.
+  `connectx-username: `. The pass 16 XOR password file
+  `game:\connectx.cred` was REMOVED in pass 17 (readable over FTP and unused
+  after the origin merge). Password is session memory only: Set, Connect,
+  Disable, Remove, Clear and closing Omni wipe it; never in settings.txt, a
+  credential file or logs. Existing ConX: Folder scan adapter and NetISO are
+  unchanged; plugins stay disabled by default.
 - `plugins/tests/connectx_connection_test.cpp`: validation, masking, UNC,
   state, stale results, disconnect and error-text tests. All seven host C++
   tests, the Python catalog test, NetISO PC self-test and doc link check pass.
@@ -218,3 +220,24 @@ A real native mount still needs a documented, non-NAND credential/config and
 initialization contract (the host callback table ABI and auth path) or an
 approved different design. No unverified prototype, address hook or fake
 mount was added.
+
+
+## Pass 17 merge and fixes (2026-12-24)
+
+- Merged `origin/master` `f1850d8` (Josh's preview.5 plugin work: source-only
+  catalog, removed bundled plugins/catalog, ConnectXConfig/ConnectXMount seam,
+  session-only password) and upstream `JustGillin/omni360` master `24ebe22`
+  (`0.44.0-beta`) into `master`. Version is `0.44.0-plugin-preview.6`.
+- Conflict resolution kept Josh's ConnectX settings UI/config seam where both
+  lines did the same thing; pass 16 new files `plugins/connectx/ConnectXConnection.h`,
+  `plugins/tests/connectx_connection_test.cpp` and the Launch.cpp worker/model
+  remain. Clear action wipes the session password and removes saved username.
+- Removed every trace of `game:\connectx.cred` and XOR storage from source and
+  docs. NetISO has no Omni credential file or settings key; the NetISO PC
+  bridge keeps its own separate server-side handling.
+- Reopening Settings now retries failed (`SOURCE_ERROR`) community sources as
+  well as idle ones (`SOURCE_IDLE`), but never a source already fetching.
+- Native mount remains blocked: an ordinary title cannot load the module
+  (`XexLoadImage` from a title thread returns `0xC0000022`); auth needs
+  unreleased host callback glue; config is NAND-backed and SMB1-only. Connect
+  keeps failing with the explicit reason.
