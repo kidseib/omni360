@@ -1690,8 +1690,12 @@ int LibraryCoverRoom();
 int TakeWantedCovers(unsigned long *out, int max);
 
 // A cover that changed - Change cover - let go of and asked for again, so
-// the new one is drawn the next time it arrives. Call between frames.
+// the new one is drawn the next time it arrives. Done at the next frame's
+// end, so it's safe between frames.
 void ReloadBoxArt(unsigned long titleId);
+// Every cover on hand let go of and asked for again - a kind's banner
+// changed in Settings. At the next frame's end, like ReloadBoxArt.
+void ReloadAllBoxArt();
 
 // Drops the cached cover art, so the next library frame loads it afresh. Call
 // after rescanning the library: the cache is matched to the game list by count
@@ -2551,6 +2555,24 @@ void UiSetWhoPicture(int index, const unsigned long *pixels, unsigned long width
 
 void RenderWhosPlayingFrame(const WhosPlayingView &view, const UiHint *hints, int hintCount);
 
+// Choose a picture: the stock pictures in a grid, plus a "Your own picture"
+// circle for the file picker - Y on a profile in Who's playing today?, or on
+// Home's profile widget. Returns UI_PICTURE_PICK_BUILTIN with *builtInIndex,
+// UI_PICTURE_PICK_OWN for the file picker, or UI_PICTURE_PICK_CANCEL on B.
+// From aRczi137's pull request #142.
+enum UiPicturePick
+{
+    UI_PICTURE_PICK_CANCEL,
+    UI_PICTURE_PICK_BUILTIN,
+    UI_PICTURE_PICK_OWN
+};
+int ShowPictureGalleryUI(int *builtInIndex);
+
+// A stock picture's PNG bytes (BuiltInAvatars.h, made by
+// tools/make_avatars.py), for saving one as a profile's picture. NULL past
+// the last.
+const unsigned char *UiBuiltInPicture(int index, unsigned long *size);
+
 // The frame left on screen as a game starts: its Xbox Live wallpaper - the
 // one the Store's game page shows - filling the screen, waiting a moment
 // for it if it isn't loaded. The name, as RenderStatusFrame draws it, for a
@@ -2712,6 +2734,17 @@ int ShowAlertListYActionUI(const char *heading, const char *message, const char 
                            int count, int focus, bool notesBelow, const WCHAR *yLabel, bool *yPressed,
                            const int *icons = NULL);
 
+// Change cover's adjusting: for the focused row, its picture cut again,
+// moved by the right stick's travel (moveX right, moveY down, in its
+// position's 0-1 range - only the way it has room to go counts), and
+// switched between filling the cover and showing all of it when
+// switchMode - the row's new pixels, the size load gave. *whole says which
+// it's showing. NULL when the row's picture can't be adjusted (it's a
+// cover's shape already); asked with no move and switchMode false only to
+// find that out.
+typedef const unsigned long *(*CoverPickerAdjustFn)(int row, void *ctx, float moveX, float moveY, bool switchMode,
+                                                    bool *whole);
+
 // Change cover's picker: the covers to choose from in a list on the right,
 // the focused one's picture large on the left, so it's seen before it's
 // picked. load(row, ctx, &w, &h) gives a row's picture - ARGB pixels the
@@ -2727,7 +2760,8 @@ typedef const unsigned long *(*CoverPickerLoadFn)(int row, void *ctx, int *w, in
 int ShowCoverPickerUI(const char *heading, const char *message, const char **labels, const char **notes, int count,
                       int focus, CoverPickerLoadFn load, void *ctx, const WCHAR *yLabel = NULL,
                       bool *yPressed = NULL, float previewAspect = 0.0f, const WCHAR *xLabel = NULL,
-                      bool *xPressed = NULL, const WCHAR *backLabel = NULL, bool *backPressed = NULL);
+                      bool *xPressed = NULL, const WCHAR *backLabel = NULL, bool *backPressed = NULL,
+                      CoverPickerAdjustFn adjust = NULL);
 
 // After Change background or Change logo: key's wallpaper, tile art and
 // logo let go, so each is read again - the new one - where it's next shown.
