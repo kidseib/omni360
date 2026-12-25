@@ -1,3 +1,32 @@
+## Current status (pass 21 and later — 2026-12-25)
+
+Status: the pass 21 split moved ConnectX, NetISO (with the PC bridge), the
+`OmniConnectXHost.xex` source and docs, and the provider tests to the separate
+[community plugins repository](https://github.com/kidseib/omni360-community-plugins).
+The core repository keeps the dashboard, library, store, themes, plugin host
+(`plugins/PluginRegistry.h`), SDK (`plugins/sdk`) and catalog client. The core
+XEX no longer contains the ConnectX settings screen, host client or network
+locations; folder games and NetISO tiles under `Hdd1:\NetISO` still launch as
+ordinary folder games. The pass 21 test summary is in
+`CHANGELOG.md` (the plugin host, installer, catalog and launch-provider tests
+were updated for source plugins and pass on the PC).
+
+Current ConnectX host testing status, the pass 9 host build (32768 bytes, SHA256
+`6aacff73d6554b0b1ad8122dc9bd06bc43feedd2c410ef6a0be766ee93e019bc`, not yet run
+on a console) and the exact next console test steps are in the plugin repository:
+`docs/STATUS.md` and `native/omni-connectx-host/TEST-ON-XBOX.md`.
+
+Proven on console so far: Omni360 `0.44.0-plugin-preview.8` starts and reaches
+the OmniConnectXHost channel; the boot-safe host entry (empty `DllMain`) boots;
+the host loaded `connectx.xex` from `Hdd1:\Plugins\connectx.xex` and returned the
+settings-validation message. Not working yet: ConnectX rejects the settings
+(password is likely over 14 characters or a field is in the wrong format), and
+no host log was found. The `ConnX:` mount, SMB reads, ConnectX game launch and
+Disconnect restore are not tested yet. The core plugin runtime loader is still
+pending.
+
+The pass 20 and earlier sections below are kept as history.
+
 ## Pass 20 — boot-safe host and `Hdd:` plugin path (no Omni code change; physical Xbox boot test required)
 
 Status: docs and host source only. No Omni source changed, so version string stays

@@ -20,6 +20,36 @@ A home screen you can make your own, a store of thousands of Xbox 360 and Origin
 
 <br>
 
+## About this fork
+
+This repository is the kidseib fork of [JustGillin/omni360](https://github.com/JustGillin/omni360).
+It keeps upstream Omni360 (dashboard, store, library, themes and theme per profile)
+and adds a plugin SDK and plugin host. The plugins and the ConnectX boot host source
+live in [kidseib/omni360-community-plugins](https://github.com/kidseib/omni360-community-plugins).
+
+What we are working on: an Omni360 fork with community plugins split out, a ConnectX
+network game share host (play Xbox 360 games from a LAN share without Aurora), and
+NetISO network game support.
+
+Current status (2026-12-25):
+
+- **Pass 21 split:** the core keeps the dashboard, library, store, themes, plugin host,
+  SDK and catalog client. ConnectX, NetISO, the PC bridge, provider tests and the
+  OmniConnectXHost source and docs moved to the community plugins repository.
+- **Proven on console:** Omni360 `0.44.0-plugin-preview.8` starts and reaches the
+  OmniConnectXHost channel; the boot-safe host entry (empty `DllMain`) boots; the host
+  loaded `connectx.xex` from `Hdd1:\Plugins\connectx.xex` and returned the
+  settings-validation message. The NetISO toggle in Settings > Plugins can be switched
+  on and off.
+- **Not working yet:** ConnectX rejects the settings (check the password and field
+  limits); the host log `Hdd1:\OmniConnectXHost.log` was not found; ConnectX game
+  launch, the `ConnX:` mount, SMB reads and Disconnect restore are not tested on
+  console; NetISO tile launch on console is not tested yet.
+- **Pending:** the core plugin runtime loader is not built yet, so the current core
+  XEX does not show the ConnectX settings screen. See the status page:
+  [community plugins STATUS.md](https://github.com/kidseib/omni360-community-plugins/blob/main/docs/STATUS.md)
+  and [TEST-ON-XBOX.md](https://github.com/kidseib/omni360-community-plugins/blob/main/native/omni-connectx-host/TEST-ON-XBOX.md).
+
 ## Quick start
 
 **You need:**
