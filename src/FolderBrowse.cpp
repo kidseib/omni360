@@ -5,7 +5,6 @@ DESCRIPTION : Lists drives and folders for browsing - see FolderBrowse.h.
 */
 
 #include "FolderBrowse.h"
-#include "../plugins/sdk/LaunchProvider.h"
 #include "Strings.h"
 #include "UsbVolumes.h" // an exFAT drive, read by Omni360 itself
 #include <xtl.h>
@@ -37,7 +36,7 @@ bool IsMemoryUnitPath(const char *path)
 
 bool IsReadOnlyPath(const char *path)
 {
-    return IsDiscPath(path) || IsUsbVolumePath(path) || OmniPlugins::IsConnectXPath(path);
+    return IsDiscPath(path) || IsUsbVolumePath(path);
 }
 
 const char *DriveKind(const char *drive)

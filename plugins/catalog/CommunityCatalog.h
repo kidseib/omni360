@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Community catalog client. The core Omni360 dashboard compiles no plugins:
+// a catalog source lists source plugins (id, version, optional name) and
+// installing one records it in settings.txt. No source-supplied path, URL or
+// executable is accepted here.
 #ifndef OMNI_COMMUNITY_CATALOG_H
 #define OMNI_COMMUNITY_CATALOG_H
 #include "../PluginRegistry.h"
@@ -9,7 +13,40 @@
 
 namespace OmniPlugins
 {
-enum { CommunitySourceCount = 3, CommunityUrlCapacity = 240, CommunityCatalogMax = 16384 };
+enum
+{
+    CommunitySourceCount = 3,
+    CommunityUrlCapacity = 240,
+    CommunityCatalogMax = 16384,
+    CommunityOfferMax = 16,
+    CommunityOfferNameCapacity = 64
+};
+
+struct CommunityOffer
+{
+    char id[PluginIdCapacity];
+    char version[PluginVersionCapacity];
+    char name[CommunityOfferNameCapacity];
+};
+
+struct CommunityOffers
+{
+    int count;
+    int skipped;
+    CommunityOffer items[CommunityOfferMax];
+    CommunityOffers() : count(0), skipped(0)
+    {
+        memset(items, 0, sizeof(items));
+    }
+};
+
+inline int FindOffer(const CommunityOffers &offers, const char *id)
+{
+    if (!id) return -1;
+    for (int i = 0; i < offers.count; ++i)
+        if (strcmp(offers.items[i].id, id) == 0) return i;
+    return -1;
+}
 
 // Only public raw GitHub HTTPS catalog URLs. No redirects, arbitrary hosts,
 // query parameters, userinfo, percent encoding, or traversal.
@@ -206,18 +243,6 @@ inline bool NormalizeCommunitySource(const char *text, std::string &out)
     return NormalizeCommunitySource(text, out, 0);
 }
 
-struct CommunityOffers
-{
-    bool match[BuiltinPluginCount];
-    char version[BuiltinPluginCount][24];
-    int count, skipped;
-    CommunityOffers() : count(0), skipped(0)
-    {
-        memset(match, 0, sizeof(match));
-        memset(version, 0, sizeof(version));
-    }
-};
-
 inline bool ValidCatalogVersion(const cJSON *v, char *out, size_t capacity)
 {
     if (!cJSON_IsString(v) || !v->valuestring || !capacity) return false;
@@ -263,7 +288,7 @@ inline int ComparePluginVersions(const char *a, const char *b)
 
 // Restrict nesting before the JSON library allocates or recurses. ASCII only,
 // no escapes or embedded NUL, bounded by response size; catalog metadata is
-// not displayed or executed. Unknown/incompatible entries are skipped.
+// not displayed or executed.
 inline bool CatalogShapeDetailed(const char *data, size_t size, std::string *reason)
 {
     if (!data || !size) return CommunityFail(reason, "Catalog response is empty.");
@@ -313,9 +338,9 @@ inline const cJSON *RepeatedField(const cJSON *obj, const char *key)
     return 0;
 }
 
-// No external code or file paths are accepted. Remote entries are offers
-// for known compiled providers. A newer offered version is shown as an
-// update of the registration; it never downloads or replaces code.
+// Source-plugin catalog: schema v1, SDK v2, delivery "source". Entries name a
+// plugin id, version and optional display name. No URLs, file paths or
+// download fields are accepted.
 inline bool ParseCommunityCatalogDetailed(const char *data, size_t size, CommunityOffers &out, std::string *reason)
 {
     out = CommunityOffers();
@@ -339,44 +364,54 @@ inline bool ParseCommunityCatalogDetailed(const char *data, size_t size, Communi
         ok = CommunityFail(reason, "Unsupported catalog schemaVersion (expected 1).");
     else if (!ExactNumber(UniqueField(root, "pluginSdkVersion"), PluginSdkVersion))
         ok = CommunityFail(reason, "Catalog requires a different plugin SDK version.");
-    else if (!ExactString(UniqueField(root, "delivery"), "bundled"))
-        ok = CommunityFail(reason, "Catalog delivery must be \"bundled\".");
-    else if (!cJSON_IsArray(entries) || cJSON_GetArraySize(entries) > 32)
-        ok = CommunityFail(reason, "Catalog plugins list is missing or longer than 32 entries.");
+    else if (!ExactString(UniqueField(root, "delivery"), "source"))
+        ok = CommunityFail(reason, "Catalog delivery must be \"source\".");
+    else if (!cJSON_IsArray(entries) || cJSON_GetArraySize(entries) > CommunityOfferMax)
+        ok = CommunityFail(reason, "Catalog plugins list is missing or too long.");
     if (ok)
     {
         for (const cJSON *it = entries->child; it; it = it->next)
         {
             const cJSON *id = UniqueField(it, "id"), *v = UniqueField(it, "version");
+            const cJSON *name = UniqueField(it, "name");
             if (!cJSON_IsObject(it) || !cJSON_IsString(id) || !id->valuestring)
             {
                 ok = CommunityFail(reason, "Catalog has an entry without a plugin id.");
                 break;
             }
-            int found = -1;
-            for (int k = 0; k < BuiltinPluginCount; ++k)
-                if (ValidPluginIndex(k) && strcmp(id->valuestring, CompiledPluginVersions()[k].id) == 0)
-                {
-                    found = k;
-                    break;
-                }
-            if (found < 0) { ++out.skipped; continue; }
-            char version[24];
+            if (!ValidPluginId(id->valuestring))
+            {
+                ++out.skipped;
+                continue;
+            }
+            char version[PluginVersionCapacity];
             if (!ValidCatalogVersion(v, version, sizeof(version)))
             {
                 ok = CommunityFail(reason, "Catalog entry has an invalid version (expected digits.digits.digits).");
                 break;
             }
             // Duplicates and executable/download fields are not valid offers.
-            if (out.match[found] || cJSON_GetObjectItemCaseSensitive(it, "url") ||
+            const bool duplicate = FindOffer(out, id->valuestring) >= 0;
+            if (duplicate || cJSON_GetObjectItemCaseSensitive(it, "url") ||
                 cJSON_GetObjectItemCaseSensitive(it, "download") || cJSON_GetObjectItemCaseSensitive(it, "xex") ||
-                cJSON_GetObjectItemCaseSensitive(it, "path"))
+                cJSON_GetObjectItemCaseSensitive(it, "path") || cJSON_GetObjectItemCaseSensitive(it, "files"))
             {
                 ok = CommunityFail(reason, "Catalog entries cannot repeat a plugin or include file/download fields.");
                 break;
             }
-            out.match[found] = true;
-            strcpy(out.version[found], version);
+            if (out.count >= CommunityOfferMax)
+            {
+                ok = CommunityFail(reason, "Catalog plugins list is missing or too long.");
+                break;
+            }
+            CommunityOffer &offer = out.items[out.count];
+            strcpy(offer.id, id->valuestring);
+            strcpy(offer.version, version);
+            if (cJSON_IsString(name) && name->valuestring && *name->valuestring &&
+                strlen(name->valuestring) < sizeof(offer.name))
+                strcpy(offer.name, name->valuestring);
+            else
+                strcpy(offer.name, offer.id);
             ++out.count;
         }
     }

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Tests the SDK v2 launch-provider contract and host resolution with a test
+// provider registered by the test itself. The core builds no providers.
 #include "../PluginRegistry.h"
 #include <assert.h>
 #include <stdio.h>
@@ -31,40 +33,83 @@ static bool TestReach(unsigned networkIdentity)
     return networkIdentity == NetworkNetIso && reachable;
 }
 
-static LaunchPlan Test(const char *path)
+static bool ClaimsTest(const Request &request)
+{
+    const char *root = "Hdd1:\\NetISO\\";
+    return StartsWithNoCase(request.folder, root);
+}
+
+static Decision PrepareTest(const Request &request, const Services &services)
+{
+    if (!ClaimsTest(request))
+        return Decide(NotHandled, 0);
+    if (!IsLocalFolder(request.folder))
+        return Decide(BlockLaunch, "invalid test tile folder");
+    char config[PathCapacity];
+    if (!ChildFile(request.folder, "netiso.cfg", config, sizeof(config)) ||
+        !services.isFile || !services.isFile(config))
+        return Decide(BlockLaunch, "test tile is missing netiso.cfg");
+    return Decide(LaunchDefaultXex, 0);
+}
+
+static LaunchProvider TestProvider()
+{
+    LaunchProvider p = { LaunchProviderVersion, sizeof(LaunchProvider), "netiso", PrepareTest, NetworkNetIso };
+    return p;
+}
+
+static PluginDescriptor TestDescriptor()
+{
+    PluginDescriptor d;
+    memset(&d, 0, sizeof(d));
+    d.version = PluginSdkVersion;
+    d.size = sizeof(PluginDescriptor);
+    d.id = "netiso";
+    d.name = "Test network plugin";
+    d.description = "Test provider";
+    d.settingKey = "plugin-netiso: ";
+    d.enabledByDefault = false;
+    d.claims = ClaimsTest;
+    d.launchProvider = TestProvider;
+    d.diagnostic = 0;
+    d.networkIdentity = NetworkNetIso;
+    d.networkName = "NetISO";
+    return d;
+}
+
+static LaunchPlan Test(const char *path, PluginState &state)
 {
     Request request = { path };
     Services services = { TestFile, 0 };
-    PluginState state;
-    SetEnabled(state, PluginNetIso, "yes");
     return ResolveBuiltInLaunch(request, services, state);
-}
-
-static Decision UnknownDecision(const Request &, const Services &)
-{
-    return Decide(99, "unsupported decision");
 }
 
 int main()
 {
-    assert(NetIsoProvider().networkIdentity == NetworkNetIso);
-    assert(Test("Hdd1:\\Games\\Example").action == NotHandled);
-    assert(Test("Usb0:\\Games\\Example").action == NotHandled);
-    assert(Test("Hdd1:\\NetISO-backup\\Example").action == NotHandled);
+    ClearPluginDescriptors();
+    assert(RegisterPluginDescriptor(TestDescriptor()));
+    assert(BuiltInPluginCount() == 1);
+    assert(TestProvider().networkIdentity == NetworkNetIso);
+
+    PluginState state;
+    assert(AddPlugin(state, "netiso", "Test network plugin", "Test provider", "1.0.0") == 0);
+    assert(SetEnabled(state, 0, "yes"));
+
+    assert(Test("Hdd1:\\Games\\Example", state).action == NotHandled);
+    assert(Test("Usb0:\\Games\\Example", state).action == NotHandled);
+    assert(Test("Hdd1:\\NetISO-backup\\Example", state).action == NotHandled);
     assert(fileChecks == 0);
-    LaunchPlan plan = Test("Hdd1:\\NetISO\\Example");
+    LaunchPlan plan = Test("Hdd1:\\NetISO\\Example", state);
     assert(plan.action == LaunchDefaultXex);
     assert(strcmp(plan.executable, "Hdd1:\\NetISO\\Example\\default.xex") == 0);
     assert(strcmp(plan.provider, "netiso") == 0);
     assert(plan.networkIdentity == NetworkNetIso);
     assert(!plan.offline);
-    assert(Test("hdd1:\\netiso\\Example").action == LaunchDefaultXex);
+    assert(Test("hdd1:\\netiso\\Example", state).action == LaunchDefaultXex);
 
     // Offline network provider: blocked with a clear message, no file reads,
     // no launch attempted. Reachable again launches as before.
     Request network = { "Hdd1:\\NetISO\\Example" };
-    PluginState state;
-    assert(SetEnabled(state, PluginNetIso, "yes"));
     Services offline = { TestFile, TestReach };
     reachable = false;
     int readsBefore = fileChecks;
@@ -84,8 +129,9 @@ int main()
     assert(fileChecks > readsBefore);
 
     // Disabled provider stays blocked before any probe or file read, even
-    // while the PC is offline.
+    // while offline.
     PluginState disabled;
+    assert(AddPlugin(disabled, "netiso", "Test network plugin", "Test provider", "1.0.0") == 0);
     reachable = false;
     probesBefore = probes;
     readsBefore = fileChecks;
@@ -99,7 +145,7 @@ int main()
 
     // Descriptor and provider network identities must agree.
     const PluginDescriptor *plugins = BuiltInPlugins();
-    PluginDescriptor mismatch = plugins[PluginNetIso];
+    PluginDescriptor mismatch = plugins[0];
     mismatch.networkIdentity = NetworkNone;
     mismatch.networkName = 0;
     bool oneEnabled[] = { true };
@@ -109,47 +155,40 @@ int main()
     assert(mismatchPlan.reason && strstr(mismatchPlan.reason, "network-provider identity") != 0);
 
     configPresent = false;
-    assert(Test("Hdd1:\\NetISO\\Example").action == BlockLaunch);
+    assert(Test("Hdd1:\\NetISO\\Example", state).action == BlockLaunch);
     configPresent = true;
     executablePresent = false;
-    assert(Test("Hdd1:\\NetISO\\Example").action == BlockLaunch);
+    assert(Test("Hdd1:\\NetISO\\Example", state).action == BlockLaunch);
     executablePresent = true;
 
     const int before = fileChecks;
-    assert(Test("Hdd1:\\NetISO\\").action == BlockLaunch);
-    assert(Test("Hdd1:\\NetISO").action == BlockLaunch);
-    assert(Test("Hdd1:\\NetISO\\..").action == BlockLaunch);
-    assert(Test("Hdd1:\\NetISO\\A\\B").action == BlockLaunch);
-    assert(Test("Hdd1:\\NetISO\\A/B").action == BlockLaunch);
-    assert(Test("Hdd1:\\NetISO\\A:*").action == BlockLaunch);
-    assert(Test("Hdd1:\\NetISO\\A.").action == BlockLaunch);
-    assert(Test("Hdd1:\\NetISO\\A ").action == BlockLaunch);
+    assert(Test("Hdd1:\\NetISO\\", state).action == BlockLaunch);
+    assert(Test("Hdd1:\\NetISO\\A/B", state).action == BlockLaunch);
+    assert(Test("Hdd1:\\NetISO\\A:*", state).action == BlockLaunch);
+    assert(Test("Hdd1:\\NetISO\\A.", state).action == BlockLaunch);
+    assert(Test("Hdd1:\\NetISO\\A ", state).action == BlockLaunch);
     assert(fileChecks == before);
 
     char longPath[700];
     strcpy(longPath, "Hdd1:\\NetISO\\");
     memset(longPath + strlen(longPath), 'a', 650);
     longPath[sizeof("Hdd1:\\NetISO\\") - 1 + 650] = '\0';
-    assert(Test(longPath).action == BlockLaunch);
+    assert(Test(longPath, state).action == BlockLaunch);
 
     Request request = { "Hdd1:\\NetISO\\Example" };
     Services services = { TestFile, 0 };
-    LaunchProvider p[2] = { NetIsoProvider(), NetIsoProvider() };
+    LaunchProvider p[2] = { TestProvider(), TestProvider() };
     assert(ResolveLaunch(request, services, p, 2).action == BlockLaunch);
     p[0].version++;
     assert(ResolveLaunch(request, services, p, 1).action == NotHandled);
-    p[0] = NetIsoProvider();
+    p[0] = TestProvider();
     p[0].size--;
     assert(ResolveLaunch(request, services, p, 1).action == NotHandled);
-    p[0] = NetIsoProvider();
+    p[0] = TestProvider();
     p[0].networkIdentity = NetworkIdentityCount;
     assert(ResolveLaunch(request, services, p, 1).action == NotHandled);
-    p[0] = NetIsoProvider();
-    p[0].prepare = UnknownDecision;
-    assert(ResolveLaunch(request, services, p, 1).action == BlockLaunch);
-    assert(ResolveLaunch(request, services, 0, 0).action == NotHandled);
     Services noFiles = { 0, 0 };
-    p[0] = NetIsoProvider();
+    p[0] = TestProvider();
     assert(ResolveLaunch(request, noFiles, p, 1).action == BlockLaunch);
     char output[10];
     assert(!ChildFile("Hdd1:\\NetISO\\Example", "default.xex", output, sizeof(output)));

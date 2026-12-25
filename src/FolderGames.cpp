@@ -5,8 +5,6 @@ DESCRIPTION : Games kept as extracted disc folders. See FolderGames.h.
 */
 
 #include "FolderGames.h"
-#include "../plugins/netiso/NetIsoLaunchProvider.h"
-#include "../plugins/connectx/ConnectXLaunchProvider.h"
 #include "GodConvert.h" // GodReadExecutableFile
 #include "OutputConsole.h" // dprintf
 #include "ScanProgress.h" // a library read's progress, issue #21
@@ -316,43 +314,20 @@ static void Visit(FolderScan &scan, const char *dir, int depth)
     if (scan.count >= scan.max || !dir || !*dir)
         return;
     scan.foldersSeen++;
-    const bool connectX = OmniPlugins::IsConnectXPath(dir);
-    const OmniPlugins::Request request = { dir };
-    const bool netIso = OmniPlugins::ClaimsNetIso(request);
-    if (connectX && !OmniPlugins::IsConnectXScanRoot(dir))
-        return;
-    const bool netIsoRoot = netIso &&
-        (_stricmp(dir, "Hdd1:\\NetISO") == 0 || _stricmp(dir, "Hdd1:\\NetISO\\") == 0);
-    if (netIso && !netIsoRoot)
-    {
-        const OmniPlugins::Services services = { IsFile, NULL };
-        char exe[OmniPlugins::PathCapacity];
-        if (OmniPlugins::PrepareNetIso(request, services).action == OmniPlugins::LaunchDefaultXex &&
-            OmniPlugins::ChildFile(dir, "default.xex", exe, sizeof(exe)) && IsFile(exe))
-            AddGame(scan, dir, exe);
-        return; // never scan other files or nested directories of a launcher tile
-    }
-    // Network shares contain extracted Xbox 360 games only.
     char exe[600];
-    if (!netIsoRoot && (!connectX || OmniPlugins::IsConnectXGameFolder(dir)))
+    _snprintf(exe, sizeof(exe), "%s\\default.xex", dir);
+    exe[sizeof(exe) - 1] = '\0';
+    if (IsFile(exe))
     {
-        _snprintf(exe, sizeof(exe), "%s\\default.xex", dir);
-        exe[sizeof(exe) - 1] = '\0';
-        if (IsFile(exe))
-        {
-            AddGame(scan, dir, exe);
-            return;
-        }
-        if (!connectX)
-        {
-            _snprintf(exe, sizeof(exe), "%s\\default.xbe", dir);
-            exe[sizeof(exe) - 1] = '\0';
-            if (IsFile(exe))
-            {
-                AddGame(scan, dir, exe);
-                return;
-            }
-        }
+        AddGame(scan, dir, exe);
+        return;
+    }
+    _snprintf(exe, sizeof(exe), "%s\\default.xbe", dir);
+    exe[sizeof(exe) - 1] = '\0';
+    if (IsFile(exe))
+    {
+        AddGame(scan, dir, exe);
+        return;
     }
 
     char pattern[600];

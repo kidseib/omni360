@@ -28,12 +28,7 @@ end-to-end on real hardware against a real 27-game library.
 #include "ScanProgress.h" // a library read's progress, issue #21
 #include "Launch.h"
 #include "../plugins/PluginRegistry.h"
-#include "../plugins/connectx/ConnectXConnection.h"
-#include "../plugins/connectx/ConnectXHostClient.h"
 #include "../plugins/catalog/CommunityCatalog.h"
-#include "../plugins/connectx/ConnectXConfig.h"
-#include "../plugins/connectx/ConnectXMount.h"
-#include "../plugins/connectx/NetworkLibrary.h"
 #include "Trainers.h" // the cheat picker
 #include "LibraryCache.h"
 #include "Recents.h"
@@ -4331,12 +4326,6 @@ static bool SetSettingsValue(const char *key, const char *value)
 
 static OmniPlugins::PluginState g_pluginSettings;
 static bool g_allowCommunityPlugins = false; // UI thread, persisted off by default
-// ConnectX settings in settings.txt: server, share, folder and username.
-// The password is session memory only and is never written or logged.
-static char g_connectXPassword[OmniPlugins::ConnectXPasswordCapacity];
-#define CONNECTX_SERVER_KEY "connectx-server: "
-#define CONNECTX_SHARE_KEY  "connectx-share: "
-#define CONNECTX_USER_KEY   "connectx-user: "
 
 static bool ReadPluginSettingFromFile(const char *key, char *out, size_t outSize)
 {
@@ -4349,42 +4338,46 @@ static bool WritePluginSettingToFile(const char *key, const char *value)
     return SetSettingsValue(key, value);
 }
 
-// Reloaded at startup and after every toggle, so the switches in settings.txt
-// are the only source of truth and survive a relaunch.
-static void ConnectXLibraryRoot(char *out, size_t size);
+// Plugin records are found from both settings keys ("plugin-<id>: " and
+// "plugin-<id>-version: ") and records already known this session. No plugin
+// code is compiled into the dashboard.
+static void LoadPluginRecordsFromSettings()
+{
+    OmniPlugins::PluginState next;
+    SettingsIn in;
+    if (OpenSettings(in))
+    {
+        std::string line;
+        while (SettingsGetsWholeLine(line, &in))
+        {
+            if (line.compare(0, 7, "plugin-") != 0) continue;
+            const size_t colon = line.find(": ");
+            if (colon == std::string::npos) continue;
+            std::string id = line.substr(7, colon - 7);
+            if (id.size() > 8 && id.compare(id.size() - 8, 8, "-version") == 0)
+                id.erase(id.size() - 8);
+            if (OmniPlugins::ValidPluginId(id.c_str()))
+                OmniPlugins::AddPlugin(next, id.c_str());
+        }
+    }
+    for (int i = 0; i < g_pluginSettings.count; ++i)
+        OmniPlugins::AddPlugin(next, g_pluginSettings.plugins[i].id,
+            g_pluginSettings.plugins[i].name, g_pluginSettings.plugins[i].description,
+            g_pluginSettings.plugins[i].version);
+    g_pluginSettings = next;
+}
 
+// Reloaded at startup and after every toggle, so the settings and catalog
+// registrations are the only source of truth and survive a relaunch.
 static void ApplyPluginSettings()
 {
+    LoadPluginRecordsFromSettings();
     OmniPlugins::LoadPluginSettings(g_pluginSettings, ReadPluginSettingFromFile);
-    if (!g_pluginSettings.installed[OmniPlugins::PluginConnectX] ||
-        !g_pluginSettings.enabled[OmniPlugins::PluginConnectX])
-        SecureZeroMemory(g_connectXPassword, sizeof(g_connectXPassword));
     char allow[16];
     GetSettingsShort("plugin-community-sources: ", allow, sizeof(allow));
     g_allowCommunityPlugins = strcmp(allow, "yes") == 0;
-    OmniPlugins::MaskCommunityPlugins(g_pluginSettings,g_allowCommunityPlugins);
-    char host[64];
-    GetSettingsShort("netiso-pc: ", host, sizeof(host));
-    ConfigureNetIsoProbe(g_pluginSettings.enabled[OmniPlugins::PluginNetIso] ? host : "");
-    char root[MAX_TEXT_LENGTH];
-    ConnectXLibraryRoot(root, sizeof(root));
-    ConfigureLaunchPlugins(g_pluginSettings, root);
-}
-
-// The configured share is an already mounted ConnectX alias, not a UNC
-// path or a local installation destination. Default to the share's root.
-static void ConnectXLibraryRoot(char *out, size_t size)
-{
-    GetSettingsShort("connectx-library: ", out, size);
-    size_t n = strlen(out);
-    while (n > 0 && out[n - 1] == '\\' && n > OmniPlugins::ConnectXDriveLength(out))
-        out[--n] = '\0';
-    if (!OmniPlugins::IsConnectXScanRoot(out))
-    {
-        _snprintf(out, size, "ConnX:");
-        out[size - 1] = '\0';
-    }
-    CanonicalDriveCase(out);
+    OmniPlugins::MaskCommunityPlugins(g_pluginSettings, g_allowCommunityPlugins);
+    ConfigureLaunchPlugins(g_pluginSettings);
 }
 
 // Source discovery only. A public catalog can advertise recognized
@@ -4591,10 +4584,10 @@ static void EditCommunitySource(int slot)
 }
 
 // Offers from a ready source. Returns the best (highest) offered version for
-// an installed plugin so the UI can show Update when a catalog moves ahead.
-static bool CommunityOfferFor(int index, char *version, size_t versionSize, int *slotOut)
+// a plugin id so the UI can show Update when a catalog moves ahead.
+static bool CommunityOfferForId(const char *pluginId, char *version, size_t versionSize, int *slotOut)
 {
-    if (!g_allowCommunityPlugins || !OmniPlugins::ValidPluginIndex(index)) return false;
+    if (!g_allowCommunityPlugins || !OmniPlugins::ValidPluginId(pluginId)) return false;
     EnsureCommunitySources();
     bool found=false;
     char best[OmniPlugins::PluginVersionCapacity];
@@ -4604,11 +4597,13 @@ static bool CommunityOfferFor(int index, char *version, size_t versionSize, int 
     for (int slot=0;slot<OmniPlugins::CommunitySourceCount;++slot)
     {
         const CommunitySource &src=g_communitySources[slot];
-        if (src.state!=SOURCE_READY || src.running || !src.url[0] || !src.offers.match[index]) continue;
-        if (!found || OmniPlugins::ComparePluginVersions(src.offers.version[index],best)>0)
+        if (src.state!=SOURCE_READY || src.running || !src.url[0]) continue;
+        const int offer=OmniPlugins::FindOffer(src.offers, pluginId);
+        if (offer < 0) continue;
+        if (!found || OmniPlugins::ComparePluginVersions(src.offers.items[offer].version,best)>0)
         {
             found=true;
-            strcpy(best,src.offers.version[index]);
+            strcpy(best,src.offers.items[offer].version);
             bestSlot=slot;
         }
     }
@@ -4631,8 +4626,8 @@ static bool ToggleCommunityPlugins()
     const bool next=!g_allowCommunityPlugins;
     BeginSettingsBatch();
     bool ok=true;
-    for(int i=0;i<OmniPlugins::BuiltinPluginCount;++i)
-        if(raw.community[i] && raw.enabled[i])
+    for(int i=0;i<raw.count;++i)
+        if(raw.plugins[i].community && raw.plugins[i].enabled)
             ok=OmniPlugins::ApplyPluginAction(raw,i,OmniPlugins::DisablePlugin,WritePluginSettingToFile) && ok;
     if(ok) ok=SetSettingsValue("plugin-community-sources: ",next ? "yes" : "off");
     ok=EndSettingsBatch() && ok;
@@ -4645,228 +4640,15 @@ static bool ToggleCommunityPlugins()
     }
     return true;
 }
-static bool CommunityOfferHere(int slot,int index)
-{
-    if(!g_allowCommunityPlugins || slot<0 || slot>=OmniPlugins::CommunitySourceCount ||
-        !OmniPlugins::ValidPluginIndex(index)) return false;
-    EnsureCommunitySources();
-    EnterCriticalSection(&g_communityLock);
-    const CommunitySource &src=g_communitySources[slot];
-    const bool found=src.state==SOURCE_READY && src.url[0] && src.offers.match[index];
-    LeaveCriticalSection(&g_communityLock);
-    return found;
-}
-static bool CommunityOfferVersionForSlot(int slot,int index,char *version,size_t versionSize)
-{
-    if(version && versionSize) version[0]='\0';
-    if(!g_allowCommunityPlugins || slot<0 || slot>=OmniPlugins::CommunitySourceCount ||
-        !OmniPlugins::ValidPluginIndex(index)) return false;
-    EnsureCommunitySources();
-    EnterCriticalSection(&g_communityLock);
-    const CommunitySource &src=g_communitySources[slot];
-    const bool found=src.state==SOURCE_READY && src.running==false && src.url[0] &&
-        src.offers.match[index];
-    if(found && version && versionSize)
-    {
-        _snprintf(version,versionSize,"%s",src.offers.version[index]);
-        version[versionSize-1]='\0';
-    }
-    LeaveCriticalSection(&g_communityLock);
-    return found;
-}
-
-static bool ConfigureNetworkProvider(int index)
-{
-    if (index != OmniPlugins::PluginNetIso || !g_pluginSettings.installed[index])
-        return false;
-    char current[MAX_TEXT_LENGTH] = "";
-    GetSettingsShort("netiso-pc: ", current, sizeof(current));
-    WCHAR wide[MAX_TEXT_LENGTH];
-    NarrowToWide(current, wide, MAX_TEXT_LENGTH);
-    std::string typed;
-    if (OpenKeyboardToString(XUSER_INDEX_ANY, &typed, L"NetISO PC address",
-            L"Private IPv4 of the NetISO PC. Leave blank for no probe.", wide) != ERROR_SUCCESS)
-        return false;
-    TrimInPlace(typed);
-    if (!typed.empty() && !OmniPlugins::PrivateIPv4(typed.c_str()))
-    {
-        ShowMessageUI("Invalid PC address", "Enter a private IPv4 address, e.g. 192.168.1.50.", NULL);
-        return false;
-    }
-    if (!SetSettingsValue("netiso-pc: ", typed.c_str()))
-    {
-        ShowMessageUI("Not saved", "Could not write settings.txt.", NULL);
-        return false;
-    }
-    ApplyPluginSettings();
-    return true;
-}
-
-// ----- ConnectX settings (saved) and connection (marked seam) -----
-static void ConnectXConfigFromSettings(OmniPlugins::ConnectXConfig &config)
-{
-    GetSettingsShort(CONNECTX_SERVER_KEY, config.server, sizeof(config.server));
-    GetSettingsShort(CONNECTX_SHARE_KEY, config.share, sizeof(config.share));
-    GetSettingsShort(CONNECTX_USER_KEY, config.user, sizeof(config.user));
-    ConnectXLibraryRoot(config.folder, sizeof(config.folder));
-}
-
-enum ConnectXField { CONNECTX_FIELD_SERVER, CONNECTX_FIELD_SHARE, CONNECTX_FIELD_FOLDER, CONNECTX_FIELD_USER, CONNECTX_FIELD_PASSWORD };
-
-static bool EditConnectXField(int field)
-{
-    if (!g_pluginSettings.installed[OmniPlugins::PluginConnectX]) return false;
-    OmniPlugins::ConnectXConfig config;
-    ConnectXConfigFromSettings(config);
-    const char *key = 0, *title = 0, *help = 0;
-    char current[MAX_TEXT_LENGTH] = "";
-    switch (field)
-    {
-    case CONNECTX_FIELD_SERVER:
-        key = CONNECTX_SERVER_KEY; title = "ConnectX server";
-        help = "Private IPv4 or PC host name, e.g. 192.168.1.50 or ErrorPC.";
-        _snprintf(current, sizeof(current), "%s", config.server); break;
-    case CONNECTX_FIELD_SHARE:
-        key = CONNECTX_SHARE_KEY; title = "ConnectX share";
-        help = "One share name, e.g. XboxGames. Do not add slashes.";
-        _snprintf(current, sizeof(current), "%s", config.share); break;
-    case CONNECTX_FIELD_USER:
-        key = CONNECTX_USER_KEY; title = "ConnectX username";
-        help = "Share username. Saved in settings.txt.";
-        _snprintf(current, sizeof(current), "%s", config.user); break;
-    case CONNECTX_FIELD_FOLDER:
-        key = "connectx-library: "; title = "ConnectX game folder";
-        help = "Mounted share folder: ConnX: or ConnX:\\Games (ConX: also works).";
-        _snprintf(current, sizeof(current), "%s", config.folder); break;
-    case CONNECTX_FIELD_PASSWORD:
-        title = "ConnectX password";
-        help = "Use 14 ASCII characters at most. For this session only. Leave empty for a Guest share.";
-        break;
-    default: return false;
-    }
-    current[sizeof(current) - 1] = '\0';
-    WCHAR wide[MAX_TEXT_LENGTH];
-    NarrowToWide(current, wide, MAX_TEXT_LENGTH);
-    WCHAR wideTitle[64], wideHelp[160];
-    NarrowToWide(title, wideTitle, 64);
-    NarrowToWide(help, wideHelp, 160);
-    std::string typed;
-    if (OpenKeyboardToString(XUSER_INDEX_ANY, &typed, wideTitle, wideHelp, wide) != ERROR_SUCCESS)
-        return false;
-    if (field == CONNECTX_FIELD_PASSWORD)
-    {
-        // Keep the password out of settings.txt and logs; empty clears it.
-        if (typed.size() >= sizeof(g_connectXPassword) || !OmniPlugins::ConnectXHostPasswordValid(typed.c_str()))
-        {
-            ShowMessageUI("Invalid password", "Use printable ASCII characters, 14 at most. Leave empty for a Guest share.", NULL);
-            return false;
-        }
-        strcpy(g_connectXPassword, typed.c_str());
-        return true;
-    }
-    TrimInPlace(typed);
-    std::string reason;
-    switch (field)
-    {
-    case CONNECTX_FIELD_SERVER:
-        if (!OmniPlugins::ConnectXHostServerValid(typed.c_str()))
-            reason = "Enter a private IPv4 address or PC host name (1-15 characters), e.g. 192.168.1.50 or ErrorPC.";
-        break;
-    case CONNECTX_FIELD_SHARE:
-        if (!OmniPlugins::ConnectXHostShareValid(typed.c_str()))
-            reason = "Enter one share name without slashes, e.g. XboxGames.";
-        break;
-    case CONNECTX_FIELD_USER:
-        if (!OmniPlugins::ConnectXHostUserValid(typed.c_str()))
-            reason = "Enter a username without spaces, e.g. xbox. Leave empty for a Guest share.";
-        break;
-    case CONNECTX_FIELD_FOLDER:
-    {
-        for (size_t i = 0; i < typed.size(); ++i)
-            if (typed[i] == '/') typed[i] = '\\';
-        const size_t drive = OmniPlugins::ConnectXDriveLength(typed.c_str());
-        while (typed.size() > drive && drive > 0 && typed[typed.size() - 1] == '\\')
-            typed.erase(typed.size() - 1);
-        if (typed.empty()) typed = "ConnX:";
-        if (typed.size() >= MAX_TEXT_LENGTH || !OmniPlugins::IsConnectXScanRoot(typed.c_str()))
-            reason = "Use ConnX: or a folder such as ConnX:\\Games (ConX: also works).";
-        break;
-    }
-    default: break;
-    }
-    if (!reason.empty())
-    {
-        ShowMessageUI("Setting not saved", reason.c_str(), NULL);
-        return false;
-    }
-    if (!SetSettingsValue(key, typed.c_str()))
-    {
-        ShowMessageUI("Not saved", "Could not write settings.txt.", NULL);
-        return false;
-    }
-    ApplyPluginSettings();
-    return true;
-}
-
-// Send one Connect request to OmniConnectXHost.xex and wait for its answer.
-// The host owns the config write, SmbStartup, the ConnX: link and the
-// ConnX:\Xbox360\System check. Success is reported only when the host says
-// the mount is up. The password is sent in the channel and then wiped.
-static bool TryConnectXMount()
-{
-    if (!g_allowCommunityPlugins && g_pluginSettings.community[OmniPlugins::PluginConnectX])
-        return false;
-    if (!g_pluginSettings.installed[OmniPlugins::PluginConnectX] ||
-        !g_pluginSettings.enabled[OmniPlugins::PluginConnectX])
-    {
-        ShowMessageUI("ConnectX is off", "Install and enable Network games (ConnectX) first.", NULL);
-        return false;
-    }
-    OmniPlugins::ConnectXConfig config;
-    ConnectXConfigFromSettings(config);
-    char reason[192];
-    if (!OmniPlugins::ConnectXHostConfigValid(config, g_connectXPassword, reason, sizeof(reason)))
-    {
-        ShowMessageUI("ConnectX is not ready", reason, NULL);
-        return false;
-    }
-    const OmniPlugins::ConnectXHostOutcome outcome = OmniPlugins::ConnectXHostConnect(
-        config.server, config.share, config.user, g_connectXPassword);
-    SecureZeroMemory(g_connectXPassword, sizeof(g_connectXPassword));
-    dprintf("[plugins] connectx connect: result 0x%X - %s\n", (unsigned)outcome.code, outcome.message);
-    LogFlush();
-    ShowMessageUI("ConnectX", outcome.message, NULL);
-    return outcome.success;
-}
-
-static bool TryDisconnectXMount()
-{
-    const OmniPlugins::ConnectXHostOutcome outcome = OmniPlugins::ConnectXHostDisconnect();
-    dprintf("[plugins] connectx disconnect: result 0x%X - %s\n", (unsigned)outcome.code, outcome.message);
-    LogFlush();
-    ShowMessageUI("ConnectX", outcome.message, NULL);
-    return outcome.success;
-}
-
-// Clear credentials: wipe the session password and remove the saved username.
-static void ClearConnectXCredentials()
-{
-    SecureZeroMemory(g_connectXPassword, sizeof(g_connectXPassword));
-    SetSettingsValue(CONNECTX_USER_KEY, "");
-    ApplyPluginSettings();
-    dprintf("[plugins] connectx credentials cleared\n");
-    ShowMessageUI("ConnectX credentials cleared",
-                  "The session password was cleared and the saved username was removed.", NULL);
-}
-
 // All changes are local settings writes; never call a driver loader,
 // updater, downloader, or boot configuration writer from this catalog.
-static bool ChangeBuiltInPlugin(int index, OmniPlugins::PluginAction action, const char *version = 0)
+static bool ChangePlugin(const char *id, const char *name, OmniPlugins::PluginAction action, const char *version = 0)
 {
-    if (!OmniPlugins::ValidPluginIndex(index)) return false;
+    if (!OmniPlugins::ValidPluginId(id)) return false;
+    const int existing = OmniPlugins::FindPlugin(g_pluginSettings, id);
     if (!g_allowCommunityPlugins && (action==OmniPlugins::InstallCommunityPlugin ||
         action==OmniPlugins::UpdatePlugin ||
-        (action==OmniPlugins::EnablePlugin && g_pluginSettings.community[index])))
+        (action==OmniPlugins::EnablePlugin && existing >= 0 && g_pluginSettings.plugins[existing].community)))
     {
         ShowMessageUI("Community sources are off","Enable community sources before enabling this registration.",NULL);
         return false;
@@ -4874,7 +4656,7 @@ static bool ChangeBuiltInPlugin(int index, OmniPlugins::PluginAction action, con
     if (action == OmniPlugins::UpdatePlugin && !version)
     {
         char offered[OmniPlugins::PluginVersionCapacity];
-        if (!CommunityOfferFor(index, offered, sizeof(offered), 0))
+        if (!CommunityOfferForId(id, offered, sizeof(offered), 0))
         {
             ShowMessageUI("No update", "No ready source offers this plugin.", NULL);
             return false;
@@ -4882,37 +4664,25 @@ static bool ChangeBuiltInPlugin(int index, OmniPlugins::PluginAction action, con
         version = offered;
     }
     OmniPlugins::PluginState next = g_pluginSettings;
-    if (!OmniPlugins::ApplyPluginAction(next, index, action, WritePluginSettingToFile,
+    const int index = OmniPlugins::AddPlugin(next, id, name, 0, version);
+    if (index < 0 || !OmniPlugins::ApplyPluginAction(next, index, action, WritePluginSettingToFile,
                                         g_allowCommunityPlugins, version))
     {
         ShowMessageUI("Plugin change not saved", "The requested change could not be written to settings.txt.", NULL);
         return false;
     }
+    g_pluginSettings = next;
     ApplyPluginSettings();
-    if (g_pluginSettings.installed[index] != next.installed[index] ||
-        g_pluginSettings.enabled[index] != next.enabled[index] ||
-        g_pluginSettings.community[index] != next.community[index] ||
-        strcmp(g_pluginSettings.version[index], next.version[index]) != 0)
+    const int after = OmniPlugins::FindPlugin(g_pluginSettings, id);
+    if (after < 0 || strcmp(g_pluginSettings.plugins[after].version, next.plugins[index].version) != 0)
     {
         ShowMessageUI("Plugin change not saved", "settings.txt did not keep the new state.", NULL);
         return false;
     }
-    dprintf("[plugins] %s v%s: %s\n", OmniPlugins::BuiltInPlugins()[index].id,
-        next.version[index],
-        !next.installed[index] ? "not installed" : next.enabled[index] ? "enabled" : "installed, off");
+    dprintf("[plugins] %s v%s: %s\n", id, g_pluginSettings.plugins[after].version,
+        !g_pluginSettings.plugins[after].installed ? "not installed" :
+        g_pluginSettings.plugins[after].enabled ? "enabled" : "installed, off");
     return true;
-}
-
-static void RunBuiltInPluginTest(int index)
-{
-    if (index < 0 || index >= OmniPlugins::BuiltinPluginCount) return;
-    const OmniPlugins::PluginDescriptor &d = OmniPlugins::BuiltInPlugins()[index];
-    const OmniPlugins::DiagnosticResult result =
-        OmniPlugins::RunDiagnostic(d, g_pluginSettings.enabled[index]);
-    dprintf("[plugins] %s diagnostic: %s - %s\n", d.id, result.passed ? "PASS" : "FAIL",
-            result.message ? result.message : "(no message)");
-    LogFlush();
-    ShowMessageUI(d.name, result.message, NULL);
 }
 
 // Tidies a typed folder path into the form the library scan expects: no
@@ -4939,7 +4709,7 @@ static bool NormaliseGamesPath(const std::string &typed, char *out, size_t outSi
 
     // Under 3 characters would also be ignored when settings.txt is next read
     // (see GetSettingsPath), so refusing it here keeps the two in agreement.
-    if (path.size() < 3 || path.size() >= outSize || OmniPlugins::IsConnectXPath(path.c_str()))
+    if (path.size() < 3 || path.size() >= outSize)
         return false;
 
     memcpy(out, path.c_str(), path.size() + 1);
@@ -4994,9 +4764,6 @@ static void ForgetFoldersSeen()
 
 static bool FolderExistsRecently(const char *path)
 {
-    // Avoid synchronous SMB I/O as Settings rebuilds each frame.
-    if (OmniPlugins::IsConnectXPath(path))
-        return ConnectXProbeState() == 1;
     const DWORD now = GetTickCount();
     for (int i = 0; i < FOLDER_SEEN_SLOTS; ++i)
     {
@@ -5052,93 +4819,6 @@ static bool WriteSettingsLines(const char *key, const char *const *values, int c
         contents += paths;
 
     return CommitSettings(contents);
-}
-
-// ---------------------------------------------------------------------------
-// Network library locations (ConX: mounts added under Settings)
-// ---------------------------------------------------------------------------
-// Each lives on its own "network-games-path: " line, kept apart from
-// "games-path: " so local storage accounting, installs and deletion never
-// treat a share as local storage. The location model and availability words
-// live in plugins/connectx/NetworkLibrary.h, shared with the host tests.
-static OmniPlugins::NetworkLocations g_networkLocations;
-
-static void ReadNetworkLocations()
-{
-    OmniPlugins::NetworkLocations next;
-    SettingsIn fdCopy;
-    SettingsIn *fd = OpenSettings(fdCopy) ? &fdCopy : NULL;
-    if (fd != NULL)
-    {
-        char line[OmniPlugins::NetworkLocationKeyCapacity + 32];
-        while (SettingsGets(line, sizeof(line), fd) != NULL)
-        {
-            if (line[0] == '#' ||
-                strncmp(line, NETWORK_LOCATION_KEY, NETWORK_LOCATION_KEY_LEN) != 0)
-                continue;
-            OmniPlugins::NetworkLocation location;
-            if (OmniPlugins::ParseNetworkLocationValue(line, &location))
-                OmniPlugins::AddNetworkLocation(next, location.path, location.depth);
-        }
-    }
-    g_networkLocations = next;
-}
-
-static bool SaveNetworkLocations(const OmniPlugins::NetworkLocations &list)
-{
-    static char values[OmniPlugins::NetworkLocationsMax][OmniPlugins::NetworkLocationKeyCapacity + 16];
-    const char *refs[OmniPlugins::NetworkLocationsMax];
-    const int count = list.count < 0 ? 0 :
-        (list.count > OmniPlugins::NetworkLocationsMax ? OmniPlugins::NetworkLocationsMax : list.count);
-    for (int i = 0; i < count; ++i)
-    {
-        OmniPlugins::FormatNetworkLocationValue(list.items[i].path, list.items[i].depth,
-                                                values[i], sizeof(values[i]));
-        refs[i] = values[i];
-    }
-    const bool ok = WriteSettingsLines(NETWORK_LOCATION_KEY, refs, count);
-    ReadNetworkLocations();
-    return ok;
-}
-
-// A readable ConX: or ConnX: drive means a host has mounted that alias. The
-// drive is checked per path so a ConX: mount does not mask a missing ConnX:.
-static bool NetworkPathReadable(const char *path)
-{
-    char normal[OmniPlugins::NetworkLocationKeyCapacity];
-    if (!OmniPlugins::NormaliseNetworkLocation(path, normal, sizeof(normal)))
-        return false;
-    if (!OmniPlugins::NetworkPathDrivePresent(normal))
-        return false;
-    char pattern[OmniPlugins::NetworkLocationKeyCapacity + 8];
-    _snprintf(pattern, sizeof(pattern), "%s\\*", normal);
-    pattern[sizeof(pattern) - 1] = '\0';
-    WIN32_FIND_DATAA found;
-    HANDLE find = FindFirstFileA(pattern, &found);
-    if (find == INVALID_HANDLE_VALUE)
-        return false;
-    FindClose(find);
-    return true;
-}
-
-static OmniPlugins::NetworkLocationAvailability NetworkLocationAvailabilityFor(const char *path)
-{
-    const bool drive = OmniPlugins::NetworkPathDrivePresent(path);
-    const bool readable = drive && NetworkPathReadable(path);
-    return OmniPlugins::EvaluateNetworkLocation(path, drive, readable);
-}
-
-// Host status line for Settings: the live channel line from
-// OmniConnectXHost.xex (for example "Ready. ConnectX module loaded"), or the
-// plain no-host message when it is not running.
-static void ConnectXHostStatusForSettings(char *out, size_t outSize)
-{
-    char status[160];
-    if (OmniPlugins::ConnectXHostQueryStatus(status, sizeof(status)))
-        _snprintf(out, outSize, "Host: %.160s", status);
-    else
-        _snprintf(out, outSize, "Host not running. %.160s", OmniPlugins::NetworkHostMissingMessage());
-    out[outSize - 1] = '\0';
 }
 
 // ---------------------------------------------------------------------------
@@ -8065,13 +7745,11 @@ static int MergeNewGames(Library &lib, int from, int found)
         InstalledGame &game = lib.games[i];
         const OmniPlugins::Request gameRequest = { game.packagePath };
         unsigned identity = OmniPlugins::NetworkNone;
-        // Network packages are never listed. NetISO tiles still follow the
-        // plugin switch; ConnectX extracted folders from a network library
-        // location are ordinary library entries even with the plugin off.
+        // Network packages are never listed. A folder claimed by a compiled
+        // network provider is kept as a folder game.
         if (OmniPlugins::NetworkIdentityForFolder(gameRequest, OmniPlugins::BuiltInPlugins(),
-                OmniPlugins::BuiltinPluginCount, &identity, NULL) &&
-            (!game.folder ||
-             (identity == OmniPlugins::NetworkNetIso && !g_pluginSettings.enabled[OmniPlugins::PluginNetIso])))
+                (size_t)OmniPlugins::BuiltInPluginCount(), &identity, NULL) &&
+            !game.folder)
         {
             FreeInstalledGames(&game, 1);
             continue; // no network packages, and disabled providers do not add tiles
@@ -8228,46 +7906,6 @@ static int ScanLibraryFolder(Library &lib, const char *path, int depth)
 {
     int added = 0;
     const double start = ImageTimerMs();
-    const bool connectXPath = OmniPlugins::IsConnectXPath(path);
-    if (connectXPath)
-    {
-        // A network location is scanned like a local folder: several games,
-        // nested folders, additions and removals. An unavailable share adds
-        // nothing and never stops the local folders or NetISO.
-        if (NetworkLocationAvailabilityFor(path) != OmniPlugins::NetworkLocationAvailable)
-            return 0;
-        OmniPlugins::NetworkExtractedGame foundGames[128];
-        int unreadable = 0;
-        const int count = OmniPlugins::ScanNetworkExtractedGames(
-            path, depth, foundGames, 128, ReadNetworkGameMetadata, NULL, &unreadable);
-        int found = 0;
-        for (int i = 0; i < count && lib.count + found < MAX_INSTALLED_GAMES; ++i)
-        {
-            InstalledGame &game = lib.games[lib.count + found];
-            memset(&game, 0, sizeof(game));
-            game.titleId = foundGames[i].titleId;
-            game.contentType = foundGames[i].contentType;
-            game.folder = true;
-            game.mediaId = foundGames[i].contentType == GOD_CONTENT_XBOX_ORIGINAL ? 0 : foundGames[i].mediaId;
-            game.discNumber = foundGames[i].discNumber;
-            game.discCount = foundGames[i].discCount;
-            _snprintf(game.displayName, sizeof(game.displayName), "%s", foundGames[i].displayName);
-            game.displayName[sizeof(game.displayName) - 1] = '\0';
-            _snprintf(game.packagePath, sizeof(game.packagePath), "%s", foundGames[i].folder);
-            game.packagePath[sizeof(game.packagePath) - 1] = '\0';
-            found++;
-        }
-        if (unreadable > 0)
-            dprintf("  %s: %d unreadable network folder(s) skipped\n", path, unreadable);
-        if (found > 0)
-            added += MergeNewGames(lib, lib.count, found);
-        dprintf("[timing] scan network location %s (depth %d): folder games %.1f ms (%d games)\n",
-                path, depth, ImageTimerMs() - start, added);
-        return added;
-    }
-    const OmniPlugins::Request scanRequest = { path };
-    if (OmniPlugins::ClaimsNetIso(scanRequest) && !g_pluginSettings.enabled[OmniPlugins::PluginNetIso])
-        return 0;
     int found = IsPluginNetworkFolder(path) ? 0 :
         EnumerateInstalledGames(path, lib.games + lib.count, MAX_INSTALLED_GAMES - lib.count, dprintf);
     found = NameIndieGames(lib.games + lib.count, found);
@@ -8407,30 +8045,8 @@ static void BuildLibraryFolders(const char *gamesPath)
     }
 
     for (int p = 0; p < g_moreGamesPathCount; ++p)
-        if (!OmniPlugins::IsConnectXPath(g_moreGamesPaths[p]))
-            AddLibraryFolderPath(list, g_moreGamesPaths[p], g_libraryDepths[1 + p], LIBRARY_FOLDER_ADDED);
+        AddLibraryFolderPath(list, g_moreGamesPaths[p], g_libraryDepths[1 + p], LIBRARY_FOLDER_ADDED);
 
-    // Network library locations added under Settings. They are scanned even
-    // with no plugin enabled, and a missing share adds no games.
-    ReadNetworkLocations();
-    for (int n = 0; n < g_networkLocations.count; ++n)
-        AddLibraryFolderPath(list, g_networkLocations.items[n].path, g_networkLocations.items[n].depth,
-                             LIBRARY_FOLDER_NETWORK);
-    const char *networkPaths[OmniPlugins::NetworkLocationsMax];
-    for (int n = 0; n < g_networkLocations.count; ++n)
-        networkPaths[n] = g_networkLocations.items[n].path;
-    ConfigureLaunchNetworkLocations(networkPaths, g_networkLocations.count);
-
-    // No need to manually add the provider's root after enabling the plugin.
-    // These paths are scan-only; network shares never become install targets.
-    if (g_pluginSettings.enabled[OmniPlugins::PluginNetIso])
-        AddLibraryFolderPath(list, "Hdd1:\\NetISO", 1, LIBRARY_FOLDER_NETWORK);
-    if (g_pluginSettings.enabled[OmniPlugins::PluginConnectX])
-    {
-        char root[MAX_TEXT_LENGTH];
-        ConnectXLibraryRoot(root, sizeof(root));
-        AddLibraryFolderPath(list, root, FOLDER_GAME_DEPTH, LIBRARY_FOLDER_NETWORK);
-    }
 }
 
 // The folders as one string - Library.cache keeps the one it was read with,
@@ -9209,130 +8825,6 @@ static FolderPickResult PickFolder(const char *heading, const char *start, Strin
     const FolderPickResult result = PickFolderSteps(heading, start, typeHint, out, outSize);
     ReleaseDialogBackdrop();
     return result;
-}
-
-static bool PromptNetworkLocation(const char *title, const char *help, const char *initial, char *out,
-                                  size_t outSize)
-{
-    char current[OmniPlugins::NetworkLocationKeyCapacity];
-    _snprintf(current, sizeof(current), "%s", initial ? initial : "ConX:\\Games");
-    current[sizeof(current) - 1] = '\0';
-    WCHAR wide[OmniPlugins::NetworkLocationKeyCapacity];
-    NarrowToWide(current, wide, OmniPlugins::NetworkLocationKeyCapacity);
-    WCHAR wideTitle[64], wideHelp[192];
-    NarrowToWide(title, wideTitle, 64);
-    NarrowToWide(help, wideHelp, 192);
-    std::string typed;
-    if (OpenKeyboardToString(XUSER_INDEX_ANY, &typed, wideTitle, wideHelp, wide) != ERROR_SUCCESS)
-        return false;
-    TrimInPlace(typed);
-    _snprintf(out, outSize, "%s", typed.c_str());
-    out[outSize - 1] = '\0';
-    return true;
-}
-
-static void AddNetworkLocationUI(Library &lib, const char *gamesPath, SettingsOutcome &outcome)
-{
-    ReadNetworkLocations();
-    if (g_networkLocations.count >= OmniPlugins::NetworkLocationsMax)
-    {
-        ShowMessageUI("Network locations full", "Remove a network location before adding another.", NULL);
-        return;
-    }
-    char typed[OmniPlugins::NetworkLocationKeyCapacity];
-    if (!PromptNetworkLocation("Add network location",
-            "Mounted ConnectX path: ConnX: or a folder such as ConnX:\\Games (ConX: also works). Start or connect the host first.",
-            "ConnX:\\Games", typed, sizeof(typed)))
-        return;
-    OmniPlugins::NetworkLocation location;
-    if (!OmniPlugins::ParseNetworkLocationValue(typed, &location))
-    {
-        ShowMessageUI("Not a network path",
-            "Enter ConnX: or a folder on the mounted share, for example ConnX:\\Games (ConX: also works).", typed);
-        return;
-    }
-    if (OmniPlugins::FindNetworkLocation(g_networkLocations, location.path))
-    {
-        ShowMessageUI("Already added", "That network location is already in the list.", location.path);
-        return;
-    }
-    OmniPlugins::NetworkLocations next = g_networkLocations;
-    if (!OmniPlugins::AddNetworkLocation(next, location.path, location.depth) || !SaveNetworkLocations(next))
-    {
-        ShowMessageUI("Not saved", "Could not write settings.txt.", location.path);
-        return;
-    }
-    dprintf("Network location %s added\n", location.path);
-    const OmniPlugins::NetworkLocationAvailability availability = NetworkLocationAvailabilityFor(location.path);
-    if (availability == OmniPlugins::NetworkLocationAvailable)
-        RescanFolders(lib, gamesPath, outcome);
-    else
-        ShowMessageUI("Network location added", OmniPlugins::NetworkLocationReason(availability), location.path);
-}
-
-static void EditNetworkLocationUI(int index, Library &lib, const char *gamesPath, SettingsOutcome &outcome)
-{
-    ReadNetworkLocations();
-    if (index < 0 || index >= g_networkLocations.count)
-        return;
-    char oldPath[OmniPlugins::NetworkLocationKeyCapacity];
-    _snprintf(oldPath, sizeof(oldPath), "%s", g_networkLocations.items[index].path);
-    oldPath[sizeof(oldPath) - 1] = '\0';
-    const int depth = g_networkLocations.items[index].depth;
-    char typed[OmniPlugins::NetworkLocationKeyCapacity];
-    if (!PromptNetworkLocation("Change network location",
-            "Mounted ConnectX path: ConnX: or a folder such as ConnX:\\Games (ConX: also works).",
-            oldPath, typed, sizeof(typed)))
-        return;
-    OmniPlugins::NetworkLocation location;
-    if (!OmniPlugins::ParseNetworkLocationValue(typed, &location))
-    {
-        ShowMessageUI("Not a network path",
-            "Enter ConnX: or a folder on the mounted share, for example ConnX:\\Games (ConX: also works).", typed);
-        return;
-    }
-    if (OmniPlugins::SameNetworkLocation(location.path, oldPath))
-        return; // unchanged
-    for (int i = 0; i < g_networkLocations.count; ++i)
-        if (i != index && OmniPlugins::SameNetworkLocation(location.path, g_networkLocations.items[i].path))
-        {
-            ShowMessageUI("Already added", "That network location is already in the list.", location.path);
-            return;
-        }
-    OmniPlugins::NetworkLocations next;
-    for (int i = 0; i < g_networkLocations.count; ++i)
-    {
-        const char *path = i == index ? location.path : g_networkLocations.items[i].path;
-        const int itemDepth = i == index ? depth : g_networkLocations.items[i].depth;
-        if (!OmniPlugins::AddNetworkLocation(next, path, itemDepth))
-            return;
-    }
-    if (!SaveNetworkLocations(next))
-    {
-        ShowMessageUI("Not saved", "Could not write settings.txt.", location.path);
-        return;
-    }
-    dprintf("Network location %s is now %s\n", oldPath, location.path);
-    RescanFolders(lib, gamesPath, outcome);
-}
-
-static void RemoveNetworkLocationUI(int index, Library &lib, const char *gamesPath, SettingsOutcome &outcome)
-{
-    ReadNetworkLocations();
-    if (index < 0 || index >= g_networkLocations.count)
-        return;
-    char removed[OmniPlugins::NetworkLocationKeyCapacity];
-    _snprintf(removed, sizeof(removed), "%s", g_networkLocations.items[index].path);
-    removed[sizeof(removed) - 1] = '\0';
-    OmniPlugins::NetworkLocations next = g_networkLocations;
-    OmniPlugins::RemoveNetworkLocation(next, index);
-    if (!SaveNetworkLocations(next))
-    {
-        ShowMessageUI("Not saved", "Could not write settings.txt.", removed);
-        return;
-    }
-    dprintf("Network location %s removed\n", removed);
-    RescanFolders(lib, gamesPath, outcome);
 }
 
 static void AddLibraryFolder(Library &lib, const char *gamesPath, SettingsOutcome &outcome)
@@ -19200,7 +18692,7 @@ static int SteamGridChoices(const char *shown, SteamGridArt kind, char (*urls)[S
 // folders under a heading with Add folder and Change install folder, then
 // one line a setting. Rebuilt whenever something may have changed it, rather
 // than every frame - each rebuild reads the keys file.
-#define MAX_SETTINGS_ROWS (16 + MAX_FOLDER_ROWS + OmniPlugins::NetworkLocationsMax)
+#define MAX_SETTINGS_ROWS (16 + MAX_FOLDER_ROWS + 8)
 #define SETTINGS_MIDDOT "  \xC2\xB7  "
 
 struct SettingsPage
@@ -19216,9 +18708,6 @@ struct SettingsPage
     char subtitle[128];                        // under the section's name, or empty
     char folderStatus[MAX_FOLDER_ROWS][96];
     char folderHelp[MAX_FOLDER_ROWS][128];
-    char networkLabel[OmniPlugins::NetworkLocationsMax][OmniPlugins::NetworkLocationKeyCapacity];
-    char networkStatus[OmniPlugins::NetworkLocationsMax][192];
-    char networkHelp[OmniPlugins::NetworkLocationsMax][192];
     char keysStatus[64];
     char helperStatus[96];
     int helperShown;     // the PcHelperStatus helperStatus was made from, and
@@ -19686,48 +19175,6 @@ static void BuildSettingsPage(SettingsPage &page, const Library &lib, const char
         AddSettingsControl(page, SETTINGS_CONTROL_CHECK, Tr(STR_AUTOSCAN), SETTINGS_ROW_AUTOSCAN,
                            Tr(STR_AUTOSCAN_HELP));
         page.rows[page.count - 1].controls[2].on = AutoScanOn();
-        // Network library locations: ConX:/ConnX: mounts added by hand, listed
-        // beside local folders. Each row says whether the share is usable
-        // and can be rescanned, edited or removed. The host row shows the live
-        // OmniConnectXHost.xex status, or the plain no-host message.
-        AddSettingsRow(page, SETTINGS_VIEW_HEADING, "Network locations");
-        AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Add network location", SETTINGS_ROW_NETWORK_ADD,
-                           "Add a mounted ConnectX path, for example ConnX: or ConnX:\\Games (ConX: also works).");
-        {
-            static char hostStatus[256];
-            ConnectXHostStatusForSettings(hostStatus, sizeof(hostStatus));
-            SettingsRowView &hostRow = AddSettingsRow(page, SETTINGS_VIEW_LINE, "ConnectX host");
-            hostRow.status = hostStatus;
-        }
-        ReadNetworkLocations();
-        for (int n = 0; n < g_networkLocations.count; ++n)
-        {
-            const OmniPlugins::NetworkLocation &location = g_networkLocations.items[n];
-            const OmniPlugins::NetworkLocationAvailability availability = NetworkLocationAvailabilityFor(location.path);
-            _snprintf(page.networkLabel[n], sizeof(page.networkLabel[n]), "%s", location.path);
-            page.networkLabel[n][sizeof(page.networkLabel[n]) - 1] = '\0';
-            if (availability == OmniPlugins::NetworkLocationAvailable)
-                _snprintf(page.networkStatus[n], sizeof(page.networkStatus[n]), "Connected");
-            else
-                _snprintf(page.networkStatus[n], sizeof(page.networkStatus[n]), "%s",
-                          OmniPlugins::NetworkLocationReason(availability));
-            page.networkStatus[n][sizeof(page.networkStatus[n]) - 1] = '\0';
-            _snprintf(page.networkHelp[n], sizeof(page.networkHelp[n]),
-                      "Network location. Extracted games here appear in the library beside local games.");
-            page.networkHelp[n][sizeof(page.networkHelp[n]) - 1] = '\0';
-            SettingsRowView &netRow = AddSettingsRow(page, SETTINGS_VIEW_LINE, page.networkLabel[n]);
-            netRow.status = page.networkStatus[n];
-            netRow.help = page.networkHelp[n];
-            netRow.missing = availability != OmniPlugins::NetworkLocationAvailable;
-            page.args[page.count - 1] = n;
-            AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Rescan", SETTINGS_ROW_NETWORK_RESCAN,
-                               "Read this network location again for added or removed games.");
-            AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Edit", SETTINGS_ROW_NETWORK_EDIT,
-                               "Change the path of this network location.");
-            AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Remove", SETTINGS_ROW_NETWORK_REMOVE,
-                               "Stop scanning this network location. Nothing on the share is deleted.");
-        }
-
         // Aurora's library, brought over - only where there's an Aurora.
         if (AuroraThere())
         {
@@ -20359,7 +19806,7 @@ static void BuildSettingsPage(SettingsPage &page, const Library &lib, const char
         {
             static char sourceNames[OmniPlugins::CommunitySourceCount][32];
             static char sourceStatus[OmniPlugins::CommunitySourceCount][OmniPlugins::CommunityUrlCapacity+64];
-            static char offerNames[OmniPlugins::CommunitySourceCount][OmniPlugins::BuiltinPluginCount][96];
+            static char offerNames[OmniPlugins::CommunitySourceCount][OmniPlugins::CommunityOfferMax][96];
             for(int slot=0;slot<OmniPlugins::CommunitySourceCount;++slot)
             {
                 const CommunitySource &src=sources[slot];
@@ -20370,7 +19817,7 @@ static void BuildSettingsPage(SettingsPage &page, const Library &lib, const char
                     src.state==SOURCE_ERROR ? "Failed" : "Not fetched";
                 const char *shortUrl=src.url[0] ? src.url+strlen("https://raw.githubusercontent.com/") : "Not set";
                 if(src.state==SOURCE_READY && !src.running)
-                    _snprintf(sourceStatus[slot],sizeof(sourceStatus[slot]),"%.52s / %d compatible",
+                    _snprintf(sourceStatus[slot],sizeof(sourceStatus[slot]),"%.52s / %d plugins",
                         shortUrl,src.offers.count);
                 else if(src.state==SOURCE_ERROR && !src.running && src.error[0])
                     _snprintf(sourceStatus[slot],sizeof(sourceStatus[slot]),"%.40s / Failed: %s",
@@ -20389,117 +19836,59 @@ static void BuildSettingsPage(SettingsPage &page, const Library &lib, const char
                         "Forget this source and its offers; installed registrations remain.");
                 }
                 if(src.state!=SOURCE_READY) continue;
-                for(int i=0;i<OmniPlugins::BuiltinPluginCount;++i)
+                for(int o=0;o<src.offers.count;++o)
                 {
-                    if(!src.offers.match[i]) continue;
-                    _snprintf(offerNames[slot][i],sizeof(offerNames[slot][i]),"%s (Source %d)",
-                        OmniPlugins::BuiltInPlugins()[i].name,slot+1);
-                    SettingsRowView &offer=AddSettingsRow(page,SETTINGS_VIEW_LINE,offerNames[slot][i]);
-                    offer.help="Unverified catalog offer; installs only matching compiled code. No native files downloaded.";
-                    offer.status=g_pluginSettings.installed[i] ? "Already installed" : "Unverified / compatible";
-                    page.args[page.count-1]=slot*OmniPlugins::BuiltinPluginCount+i;
-                    if(!g_pluginSettings.installed[i])
+                    const OmniPlugins::CommunityOffer &offer=src.offers.items[o];
+                    const int installedIndex=OmniPlugins::FindPlugin(g_pluginSettings,offer.id);
+                    _snprintf(offerNames[slot][o],sizeof(offerNames[slot][o]),"%s (Source %d)",
+                        offer.name,slot+1);
+                    SettingsRowView &offerRow=AddSettingsRow(page,SETTINGS_VIEW_LINE,offerNames[slot][o]);
+                    offerRow.help="Unverified catalog offer; registers the plugin from this source. No native files downloaded.";
+                    offerRow.status=(installedIndex>=0 && g_pluginSettings.plugins[installedIndex].installed) ?
+                        "Already installed" : "Unverified / source plugin";
+                    page.args[page.count-1]=slot*OmniPlugins::CommunityOfferMax+o;
+                    if(installedIndex<0 || !g_pluginSettings.plugins[installedIndex].installed)
                         AddSettingsControl(page,SETTINGS_CONTROL_BUTTON,"Install from source",
-                            SETTINGS_ROW_SOURCE_INSTALL,offer.help);
+                            SETTINGS_ROW_SOURCE_INSTALL,offerRow.help);
                 }
             }
         }
         AddSettingsRow(page, SETTINGS_VIEW_HEADING, "Installed plugins");
         bool anyInstalled = false;
-        const OmniPlugins::PluginDescriptor *plugins = OmniPlugins::BuiltInPlugins();
-        for (int i = 0; i < OmniPlugins::BuiltinPluginCount; ++i)
+        for (int i = 0; i < g_pluginSettings.count; ++i)
         {
-            const OmniPlugins::PluginDescriptor &p = plugins[i];
-            if (!OmniPlugins::ValidPluginIndex(i) || !g_pluginSettings.installed[i]) continue;
+            const OmniPlugins::PluginRecord &p = g_pluginSettings.plugins[i];
+            if (!OmniPlugins::ValidPluginIndex(g_pluginSettings, i) || !p.installed) continue;
             anyInstalled = true;
-            SettingsRowView &row = AddSettingsRow(page, SETTINGS_VIEW_LINE, p.name);
+            SettingsRowView &row = AddSettingsRow(page, SETTINGS_VIEW_LINE, p.name[0] ? p.name : p.id);
             page.args[page.count - 1] = i;
-            row.help = p.description;
-            static char catalogStatus[OmniPlugins::BuiltinPluginCount][64];
+            row.help = p.description[0] ? p.description :
+                "Plugin registered from a catalog source. Plugin source is in the community plugins repository.";
+            static char catalogStatus[OmniPlugins::MaxPlugins][64];
             _snprintf(catalogStatus[i], sizeof(catalogStatus[i]), "v%s / %s",
-                g_pluginSettings.version[i],
-                g_pluginSettings.enabled[i] ? "Enabled" : "Installed / off");
+                p.version, p.enabled ? "Enabled" : "Installed / off");
             catalogStatus[i][sizeof(catalogStatus[i])-1] = '\0';
             row.status = catalogStatus[i];
-            if (!g_pluginSettings.community[i] || g_allowCommunityPlugins)
+            if (!p.community || g_allowCommunityPlugins)
                 AddSettingsControl(page, SETTINGS_CONTROL_BUTTON,
-                    g_pluginSettings.enabled[i] ? "Disable" : "Enable", SETTINGS_ROW_PLUGIN_TOGGLE,
-                    g_pluginSettings.enabled[i] ? "Turn this plugin off." : "Turn this installed plugin on.");
-            if (!g_pluginSettings.enabled[i])
+                    p.enabled ? "Disable" : "Enable", SETTINGS_ROW_PLUGIN_TOGGLE,
+                    p.enabled ? "Turn this plugin off." : "Turn this installed plugin on.");
+            if (!p.enabled)
                 AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Remove", SETTINGS_ROW_PLUGIN_REMOVE,
                     "Unregister this plugin. Your files, driver and settings are left alone.");
-            if(g_pluginSettings.community[i] && !g_pluginSettings.enabled[i])
+            if (p.community && !p.enabled)
                 row.status = g_allowCommunityPlugins ? "Community installed / off" : "Community sources off";
             char offered[OmniPlugins::PluginVersionCapacity];
             if (g_allowCommunityPlugins &&
-                CommunityOfferFor(i, offered, sizeof(offered), 0) &&
-                OmniPlugins::ComparePluginVersions(offered, g_pluginSettings.version[i]) > 0)
+                CommunityOfferForId(p.id, offered, sizeof(offered), 0) &&
+                OmniPlugins::ComparePluginVersions(offered, p.version) > 0)
             {
-                static char updateStatus[OmniPlugins::BuiltinPluginCount][64];
+                static char updateStatus[OmniPlugins::MaxPlugins][64];
                 _snprintf(updateStatus[i], sizeof(updateStatus[i]), "Update available: v%s", offered);
                 updateStatus[i][sizeof(updateStatus[i])-1] = '\0';
                 row.status = updateStatus[i];
                 AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Update", SETTINGS_ROW_PLUGIN_UPDATE,
-                    "Register the newer catalog version. Code still comes from this Omni360 build.");
-            }
-            if (g_pluginSettings.enabled[i] && p.diagnostic)
-                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Run test", SETTINGS_ROW_PLUGIN_DIAGNOSTIC, p.description);
-            if (g_pluginSettings.enabled[i] && i == OmniPlugins::PluginNetIso)
-            {
-                static char netStatus[96];
-                char host[64];
-                GetSettingsShort("netiso-pc: ", host, sizeof(host));
-                const int state = NetIsoProbeState();
-                if (!OmniPlugins::PrivateIPv4(host))
-                    _snprintf(netStatus, sizeof(netStatus), "PC IP not set");
-                else
-                    _snprintf(netStatus, sizeof(netStatus), "%s: %s", host,
-                        state == 1 ? "Port reachable" : state == 0 ? "Offline" : "Checking");
-                netStatus[sizeof(netStatus) - 1] = '\0';
-                row.status = netStatus;
-                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "PC IP", SETTINGS_ROW_PLUGIN_CONFIGURE,
-                                   "Optional PC address for the NetISO reachability check.");
-            }
-            if (g_pluginSettings.enabled[i] && i == OmniPlugins::PluginConnectX)
-            {
-                static char connectStatus[MAX_TEXT_LENGTH + 48];
-                ConnectXHostStatusForSettings(connectStatus, sizeof(connectStatus));
-                row.status = connectStatus;
-                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Connect", SETTINGS_ROW_CONNECTX_CONNECT,
-                                   "Send the settings below to OmniConnectXHost.xex and mount ConnX:.");
-                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Disconnect", SETTINGS_ROW_CONNECTX_DISCONNECT,
-                                   "Ask the host to disconnect its own ConnX: mount. A mount Omni did not create is left alone.");
-
-                OmniPlugins::ConnectXConfig cx;
-                ConnectXConfigFromSettings(cx);
-                static char cxServer[96], cxShare[96], cxFolder[MAX_TEXT_LENGTH + 16], cxUser[96], cxPass[64];
-                _snprintf(cxServer, sizeof(cxServer), "Server: %s", cx.server[0] ? cx.server : "Not set");
-                _snprintf(cxShare, sizeof(cxShare), "Share: %s", cx.share[0] ? cx.share : "Not set");
-                _snprintf(cxFolder, sizeof(cxFolder), "Folder: %s", cx.folder);
-                _snprintf(cxUser, sizeof(cxUser), "Username: %s", cx.user[0] ? cx.user : "Not set");
-                _snprintf(cxPass, sizeof(cxPass), "Password: %s", g_connectXPassword[0] ?
-                    "Set (this session only)" : "Not set");
-                cxServer[sizeof(cxServer)-1] = cxShare[sizeof(cxShare)-1] = cxUser[sizeof(cxUser)-1] = cxPass[sizeof(cxPass)-1] = '\0';
-                cxFolder[sizeof(cxFolder)-1] = '\0';
-                AddSettingsRow(page, SETTINGS_VIEW_LINE, cxServer);
-                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Edit", SETTINGS_ROW_CONNECTX_SERVER,
-                    "Private IPv4 or PC host name, e.g. 192.168.1.50 or ErrorPC.");
-                AddSettingsRow(page, SETTINGS_VIEW_LINE, cxShare);
-                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Edit", SETTINGS_ROW_CONNECTX_SHARE,
-                    "One share name, e.g. XboxGames.");
-                AddSettingsRow(page, SETTINGS_VIEW_LINE, cxFolder);
-                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Edit", SETTINGS_ROW_CONNECTX_FOLDER,
-                    "Mounted folder: ConnX: or ConnX:\\Games (ConX: also works).");
-                AddSettingsRow(page, SETTINGS_VIEW_LINE, cxUser);
-                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Edit", SETTINGS_ROW_CONNECTX_USER,
-                    "Share username, saved in settings.txt.");
-                AddSettingsRow(page, SETTINGS_VIEW_LINE, cxPass);
-                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Set", SETTINGS_ROW_CONNECTX_PASSWORD,
-                    "14 ASCII characters at most. Session only; never saved to settings.txt or logs. Empty for Guest.");
-                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Clear", SETTINGS_ROW_CONNECTX_CLEAR,
-                    "Clear the session password and saved username.");
-                AddSettingsRow(page, SETTINGS_VIEW_LINE, "Mount control").status =
-                    "OmniConnectXHost.xex: ConnX: via host channel";
+                    "Register the newer source version in settings.txt. No native code is downloaded.");
             }
         }
         if (!anyInstalled)
@@ -21030,47 +20419,44 @@ static SettingsOutcome RunSettingsRow(SettingsRow row, int arg, Library &lib, ch
         break;
     case SETTINGS_ROW_SOURCE_INSTALL:
     {
-        const int slot = arg / OmniPlugins::BuiltinPluginCount;
-        const int plugin = arg % OmniPlugins::BuiltinPluginCount;
-        char offered[OmniPlugins::PluginVersionCapacity];
-        if (arg >= 0 && CommunityOfferHere(slot, plugin) &&
-            CommunityOfferVersionForSlot(slot, plugin, offered, sizeof(offered)))
-            ChangeBuiltInPlugin(plugin, OmniPlugins::InstallCommunityPlugin, offered);
+        const int slot = arg / OmniPlugins::CommunityOfferMax;
+        const int offerIndex = arg % OmniPlugins::CommunityOfferMax;
+        if (arg >= 0 && slot >= 0 && slot < OmniPlugins::CommunitySourceCount)
+        {
+            OmniPlugins::CommunityOffer offer;
+            bool found = false;
+            EnterCriticalSection(&g_communityLock);
+            const CommunitySource &src = g_communitySources[slot];
+            if (src.state == SOURCE_READY && !src.running && offerIndex >= 0 &&
+                offerIndex < src.offers.count)
+            {
+                offer = src.offers.items[offerIndex];
+                found = true;
+            }
+            LeaveCriticalSection(&g_communityLock);
+            if (found)
+                ChangePlugin(offer.id, offer.name, OmniPlugins::InstallCommunityPlugin, offer.version);
+        }
         break;
     }
-    case SETTINGS_ROW_PLUGIN_INSTALL:
-        ChangeBuiltInPlugin(arg, OmniPlugins::InstallPlugin);
-        break;
     case SETTINGS_ROW_PLUGIN_REMOVE:
-        if (ChangeBuiltInPlugin(arg, OmniPlugins::UninstallPlugin) &&
-            (arg == OmniPlugins::PluginNetIso || arg == OmniPlugins::PluginConnectX))
+        if (OmniPlugins::ValidPluginIndex(g_pluginSettings, arg) &&
+            ChangePlugin(g_pluginSettings.plugins[arg].id, 0, OmniPlugins::UninstallPlugin))
             outcome.rescanLibrary = true;
         break;
     case SETTINGS_ROW_PLUGIN_UPDATE:
-        ChangeBuiltInPlugin(arg, OmniPlugins::UpdatePlugin);
-        break;
-    case SETTINGS_ROW_CONNECTX_SERVER: EditConnectXField(CONNECTX_FIELD_SERVER); break;
-    case SETTINGS_ROW_CONNECTX_SHARE:  EditConnectXField(CONNECTX_FIELD_SHARE); break;
-    case SETTINGS_ROW_CONNECTX_FOLDER: if (EditConnectXField(CONNECTX_FIELD_FOLDER)) outcome.rescanLibrary = true; break;
-    case SETTINGS_ROW_CONNECTX_USER:   EditConnectXField(CONNECTX_FIELD_USER); break;
-    case SETTINGS_ROW_CONNECTX_PASSWORD: EditConnectXField(CONNECTX_FIELD_PASSWORD); break;
-    case SETTINGS_ROW_CONNECTX_CONNECT:
-        if (TryConnectXMount()) outcome.rescanLibrary = true;
-        break;
-    case SETTINGS_ROW_CONNECTX_DISCONNECT:
-        if (TryDisconnectXMount()) outcome.rescanLibrary = true;
+        if (OmniPlugins::ValidPluginIndex(g_pluginSettings, arg) &&
+            ChangePlugin(g_pluginSettings.plugins[arg].id, 0, OmniPlugins::UpdatePlugin))
+            outcome.rescanLibrary = true;
         break;
     case SETTINGS_ROW_PLUGIN_TOGGLE:
-        if (OmniPlugins::ValidPluginIndex(arg) &&
-            ChangeBuiltInPlugin(arg, g_pluginSettings.enabled[arg] ? OmniPlugins::DisablePlugin : OmniPlugins::EnablePlugin) &&
-            (arg == OmniPlugins::PluginNetIso || arg == OmniPlugins::PluginConnectX))
-            outcome.rescanLibrary = true;
+        if (OmniPlugins::ValidPluginIndex(g_pluginSettings, arg))
+        {
+            const OmniPlugins::PluginRecord &p = g_pluginSettings.plugins[arg];
+            if (ChangePlugin(p.id, 0, p.enabled ? OmniPlugins::DisablePlugin : OmniPlugins::EnablePlugin))
+                outcome.rescanLibrary = true;
+        }
         break;
-    case SETTINGS_ROW_PLUGIN_CONFIGURE:
-        if (ConfigureNetworkProvider(arg) && arg == OmniPlugins::PluginNetIso)
-            outcome.rescanLibrary = true;
-        break;
-    case SETTINGS_ROW_PLUGIN_DIAGNOSTIC: RunBuiltInPluginTest(arg); break;
     case SETTINGS_ROW_GAMES_FOLDER: ChangeGamesFolder(lib, gamesPath, gamesPathSize, outcome); break;
     case SETTINGS_ROW_ADDONS_DRIVE: ChangeAddOnsDrive(lib, gamesPath, outcome); break;
     case SETTINGS_ROW_OG_INSTALL:   ChangeOgInstallFolder(lib, gamesPath, outcome); break;
@@ -21113,14 +20499,6 @@ static SettingsOutcome RunSettingsRow(SettingsRow row, int arg, Library &lib, ch
     }
     case SETTINGS_ROW_LIBRARY_FOLDER: FolderRowMenu(arg, lib, gamesPath, outcome); break;
     case SETTINGS_ROW_ADD_FOLDER:   AddLibraryFolder(lib, gamesPath, outcome); break;
-    case SETTINGS_ROW_NETWORK_ADD:  AddNetworkLocationUI(lib, gamesPath, outcome); break;
-    case SETTINGS_ROW_NETWORK_RESCAN:
-        ReadNetworkLocations();
-        if (arg >= 0 && arg < g_networkLocations.count)
-            RescanFolders(lib, gamesPath, outcome);
-        break;
-    case SETTINGS_ROW_NETWORK_EDIT: EditNetworkLocationUI(arg, lib, gamesPath, outcome); break;
-    case SETTINGS_ROW_NETWORK_REMOVE: RemoveNetworkLocationUI(arg, lib, gamesPath, outcome); break;
     case SETTINGS_ROW_SOUNDS:       ToggleUiSounds(); break;
     case SETTINGS_ROW_MUSIC:        ToggleMusic(); break;
     case SETTINGS_ROW_MUSIC_TRACK:  PickMusic(); break;
@@ -39180,7 +38558,6 @@ int main()
     double lastParts[PART_COUNT];
     double lastStart = 0.0, lastEnd = 0.0;
     int lastPage = 0;
-    int lastConnectX = -1, lastNetIso = -1;
     DWORD profileLookChecked = GetTickCount() - 250;
 
     for (;;)
@@ -39199,17 +38576,6 @@ int main()
                 shell.homeSelected = 0;
                 ResyncUiInput();
             }
-        }
-        const int connectX = ConnectXProbeState(), netIso = NetIsoProbeState();
-        if (connectX != lastConnectX || netIso != lastNetIso)
-        {
-            // Refresh status when a probe changes. A newly readable mount
-            // gets a background library scan, including after reconnecting.
-            if (connectX == 1 && lastConnectX != 1)
-                shell.rescanLibrary = true;
-            shell.stale = true;
-            lastConnectX = connectX;
-            lastNetIso = netIso;
         }
 
         // Night mode paces itself at Sleep(100) deliberately, so every pass

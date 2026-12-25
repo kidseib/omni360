@@ -19,8 +19,6 @@ DESCRIPTION : Starting games and other apps. See Launch.h.
 #include "GameMarks.h"     // LaunchFileFor, issue #70
 #include "FolderGames.h"   // FolderGameExecutable: a port's own .xex, issue #124
 #include "../plugins/PluginRegistry.h" // source-level launch extensions
-#include "../plugins/connectx/ConnectXConnection.h" // ConnectX settings and state
-#include "../plugins/connectx/NetworkLibrary.h" // network library locations and plain reasons
 
 // NTSTATUSes, which xtl.h doesn't define.
 extern "C" LONG XexGetModuleHandle(PSZ moduleName, PHANDLE outHandle);
@@ -212,540 +210,10 @@ static void LaunchIndieGame(const InstalledGame &game)
 // Settings is the sole owner of persisted plugin switches. Only the
 // synchronous dashboard launch path reads this in-memory snapshot.
 static OmniPlugins::PluginState g_pluginState;
-static void ConfigureConnectXProbe(bool enabled, const char *root);
 
-void ConfigureLaunchPlugins(const OmniPlugins::PluginState &state, const char *connectXRoot)
+void ConfigureLaunchPlugins(const OmniPlugins::PluginState &state)
 {
     g_pluginState = state;
-    ConfigureConnectXProbe(state.enabled[OmniPlugins::PluginConnectX], connectXRoot);
-}
-
-// Settings-owned ConX:/ConnX: library locations. A game in one of these is
-// an ordinary library entry: its launch does not depend on the ConnectX
-// plugin switch, and its availability is checked against the live mount.
-static OmniPlugins::NetworkLocations g_networkLocations;
-
-void ConfigureLaunchNetworkLocations(const char *const *paths, int count)
-{
-    OmniPlugins::NetworkLocations next;
-    for (int i = 0; paths && i < count && i < OmniPlugins::NetworkLocationsMax; ++i)
-        OmniPlugins::AddNetworkLocation(next, paths[i], OmniPlugins::NetworkLocationDefaultDepth);
-    g_networkLocations = next;
-}
-
-static bool IsAddedNetworkLocationFolder(const char *folder)
-{
-    if (!folder)
-        return false;
-    for (int i = 0; i < g_networkLocations.count; ++i)
-    {
-        const char *root = g_networkLocations.items[i].path;
-        const size_t len = strlen(root);
-        if (_strnicmp(folder, root, len) == 0 &&
-            (folder[len] == '\0' || folder[len] == '\\'))
-            return true;
-    }
-    return false;
-}
-
-static bool LaunchNetworkRootReadable(const char *folder)
-{
-    // Check the alias the location itself uses: ConX: or ConnX:.
-    return OmniPlugins::NetworkPathDrivePresent(folder);
-}
-
-static bool LaunchNetworkFolderReadable(const char *folder)
-{
-    char normal[OmniPlugins::NetworkLocationKeyCapacity];
-    if (!OmniPlugins::NormaliseNetworkLocation(folder, normal, sizeof(normal)))
-        return false;
-    char pattern[OmniPlugins::NetworkLocationKeyCapacity + 8];
-    _snprintf(pattern, sizeof(pattern), "%s\\*", normal);
-    pattern[sizeof(pattern) - 1] = '\0';
-    WIN32_FIND_DATAA found;
-    HANDLE find = FindFirstFileA(pattern, &found);
-    if (find == INVALID_HANDLE_VALUE)
-        return false;
-    FindClose(find);
-    return true;
-}
-
-static OmniPlugins::LaunchPlan PrepareNetworkLocationLaunch(const char *folder)
-{
-    OmniPlugins::LaunchPlan plan = OmniPlugins::EmptyPlan();
-    plan.provider = "connectx";
-    plan.networkIdentity = OmniPlugins::NetworkConnectX;
-    if (!OmniPlugins::IsConnectXGameFolder(folder))
-    {
-        plan.action = OmniPlugins::BlockLaunch;
-        plan.reason = "This network game folder is not valid.";
-        return plan;
-    }
-    const bool drive = LaunchNetworkRootReadable(folder);
-    const bool readable = drive && LaunchNetworkFolderReadable(folder);
-    const OmniPlugins::NetworkLocationAvailability availability =
-        OmniPlugins::EvaluateNetworkLocation(folder, drive, readable);
-    if (availability != OmniPlugins::NetworkLocationAvailable)
-    {
-        plan.action = OmniPlugins::BlockLaunch;
-        plan.offline = true;
-        plan.reason = OmniPlugins::NetworkLocationReason(availability);
-        return plan;
-    }
-    char exe[OmniPlugins::PathCapacity];
-    if (!OmniPlugins::NetworkGameExecutable(folder, exe, sizeof(exe)) || !IsFile(exe))
-    {
-        plan.action = OmniPlugins::BlockLaunch;
-        plan.reason = "Network game is unavailable: default.xex is missing from the share.";
-        return plan;
-    }
-    plan.action = OmniPlugins::LaunchDefaultXex;
-    strcpy(plan.executable, exe);
-    return plan;
-}
-
-// The NetISO PC server's private address, from settings.txt's "netiso-pc: ".
-// Empty means unknown: the tile is treated as online and the launcher's own
-// "PC not reachable" message handles it after launch.
-//
-// The check runs on its own low-priority worker thread. The UI and the launch
-// path only read the last cached answer, so a slow, bad or non-responding
-// address can never hold a frame or delay a launch.
-#define NETISO_PROBE_PORT 4323
-#define NETISO_PROBE_WAIT_MS 250
-#define NETISO_PROBE_INTERVAL_MS 3000
-#ifndef XBOX_SO_BYPASS_SECURITY
-#define XBOX_SO_BYPASS_SECURITY 0x5801
-#endif
-static char g_netIsoHost[64];
-static CRITICAL_SECTION g_netIsoProbeLock;
-static bool g_netIsoProbeLockReady = false;
-static HANDLE g_netIsoProbeEvent = NULL;
-static HANDLE g_netIsoProbeThread = NULL;
-static volatile LONG g_netIsoProbeOpen = -1; // 1 = listening, 0 = offline, -1 = unknown
-static unsigned long g_netIsoGeneration = 0; // under probe lock
-
-static int ProbeTcpPort(const char *host, int port);
-
-static DWORD WINAPI NetIsoProbeWorker(LPVOID)
-{
-    for (;;)
-    {
-        char host[sizeof(g_netIsoHost)];
-        EnterCriticalSection(&g_netIsoProbeLock);
-        memcpy(host, g_netIsoHost, sizeof(host));
-        host[sizeof(host) - 1] = '\0';
-        const unsigned long generation = g_netIsoGeneration;
-        LeaveCriticalSection(&g_netIsoProbeLock);
-        if (host[0] != '\0')
-        {
-            const int state = ProbeTcpPort(host, NETISO_PROBE_PORT);
-            // -1 means the socket layer is not ready yet: keep the last
-            // answer instead of reporting a false offline state.
-            EnterCriticalSection(&g_netIsoProbeLock);
-            // A slow answer for an old address must not overwrite the status
-            // of a new server (or a cleared address).
-            if (state >= 0 && generation == g_netIsoGeneration)
-                InterlockedExchange(&g_netIsoProbeOpen, state);
-            LeaveCriticalSection(&g_netIsoProbeLock);
-        }
-        WaitForSingleObject(g_netIsoProbeEvent, NETISO_PROBE_INTERVAL_MS);
-    }
-    return 0;
-}
-
-static void EnsureNetIsoProbe()
-{
-    if (!g_netIsoProbeLockReady)
-    {
-        InitializeCriticalSection(&g_netIsoProbeLock);
-        g_netIsoProbeLockReady = true;
-    }
-    if (g_netIsoProbeEvent == NULL)
-        g_netIsoProbeEvent = CreateEvent(NULL, FALSE, FALSE, NULL);
-}
-
-void ConfigureNetIsoProbe(const char *host)
-{
-    char clean[sizeof(g_netIsoHost)];
-    memset(clean, 0, sizeof(clean));
-    if (host)
-    {
-        while (*host == ' ')
-            ++host;
-        size_t n = 0;
-        while (host[n] != '\0' && host[n] != ' ' && host[n] != '\r' && host[n] != '\n' &&
-               n < sizeof(clean) - 1)
-        {
-            clean[n] = host[n];
-            ++n;
-        }
-        clean[n] = '\0';
-    }
-    if (clean[0] && !OmniPlugins::PrivateIPv4(clean))
-    {
-        dprintf("[plugins] ignoring invalid NetISO PC address (expected private IPv4)\n");
-        clean[0] = '\0';
-    }
-    EnsureNetIsoProbe();
-    EnterCriticalSection(&g_netIsoProbeLock);
-    if (strcmp(g_netIsoHost, clean) != 0)
-    {
-        memcpy(g_netIsoHost, clean, sizeof(g_netIsoHost));
-        ++g_netIsoGeneration;
-        InterlockedExchange(&g_netIsoProbeOpen, -1);
-    }
-    LeaveCriticalSection(&g_netIsoProbeLock);
-    if (g_netIsoProbeThread == NULL && g_netIsoProbeEvent != NULL)
-        g_netIsoProbeThread = CreateThread(NULL, 64 * 1024, NetIsoProbeWorker, NULL, 0, NULL);
-    if (g_netIsoProbeThread == NULL)
-        dprintf("[plugins] NetISO probe worker could not start; probe stays non-blocking\n");
-    if (g_netIsoProbeEvent != NULL)
-        SetEvent(g_netIsoProbeEvent);
-}
-
-// 1 = open, 0 = bad address/closed/timeout, -1 = socket not available yet.
-static int ProbeTcpPort(const char *host, int port)
-{
-    const unsigned long address = inet_addr(host);
-    if (address == 0 || address == 0xFFFFFFFFUL)
-        return 0;
-    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (s == INVALID_SOCKET)
-        return -1;
-    BOOL yes = TRUE;
-    setsockopt(s, SOL_SOCKET, XBOX_SO_BYPASS_SECURITY, (PCSTR)&yes, sizeof(yes));
-    u_long nonBlocking = 1;
-    if (ioctlsocket(s, FIONBIO, &nonBlocking) != 0)
-    {
-        closesocket(s);
-        return -1; // never attempt a blocking connect
-    }
-    sockaddr_in to;
-    memset(&to, 0, sizeof(to));
-    to.sin_family = AF_INET;
-    to.sin_port = htons((unsigned short)port);
-    to.sin_addr.s_addr = address;
-    bool open = false;
-    if (connect(s, (sockaddr *)&to, sizeof(to)) == 0)
-        open = true;
-    else if (WSAGetLastError() == WSAEWOULDBLOCK)
-    {
-        fd_set writable, failed;
-        FD_ZERO(&writable);
-        FD_SET(s, &writable);
-        FD_ZERO(&failed);
-        FD_SET(s, &failed);
-        timeval wait;
-        wait.tv_sec = 0;
-        wait.tv_usec = NETISO_PROBE_WAIT_MS * 1000;
-        const int ready = select(0, NULL, &writable, &failed, &wait);
-        // Writable means connected; a refused or failed connect is reported
-        // in the failed set. The Xbox 360 XDK has no SO_ERROR option.
-        open = ready > 0 && FD_ISSET(s, &writable) && !FD_ISSET(s, &failed);
-    }
-    closesocket(s);
-    return open ? 1 : 0;
-}
-
-int NetIsoProbeState()
-{
-    return (int)InterlockedCompareExchange(&g_netIsoProbeOpen, 0, 0);
-}
-
-// ConnectX is a different system driver. Check the already mounted share
-// on its own worker because an SMB timeout must not stop the NetISO probe
-// or freeze the dashboard while drawing. Never create or replace ConX:.
-static volatile LONG g_connectXEnabled = 0;
-static volatile LONG g_connectXState = -1;
-static volatile LONG g_connectXChecked = 0;
-static CRITICAL_SECTION g_connectXLock;
-static bool g_connectXLockReady = false;
-static unsigned long g_connectXGeneration = 0; // protected by g_connectXLock
-static char g_connectXRoot[OmniPlugins::PathCapacity] = "";
-static HANDLE g_connectXEvent = NULL;
-static HANDLE g_connectXThread = NULL;
-
-// Connection workflow: configuration stays in the dashboard; the worker only
-// tests TCP 445 and checks whether ConX: is readable. No password is kept
-// here. The native mount itself remains blocked until a verified API exists.
-static CRITICAL_SECTION g_connectXConnLock;
-static bool g_connectXConnLockReady = false;
-static OmniPlugins::ConnectXConnection g_connectXConn;
-static char g_connectXServer[64] = "";
-static char g_connectXShare[81] = "";
-static char g_connectXUser[81] = "";
-static bool g_connectXConnectRequested = false;
-static bool g_connectXTestOnly = false;
-static unsigned long g_connectXRequestTicket = 0;
-static volatile LONG g_connectXTestResult = -1; // -1 unknown, 0 failed, 1 reachable
-static char g_connectXMessage[192] = "";
-
-static void EnsureConnectXConnLock()
-{
-    if (!g_connectXConnLockReady)
-    {
-        InitializeCriticalSection(&g_connectXConnLock);
-        g_connectXConnLockReady = true;
-    }
-}
-
-static bool ConnectXShareReadable()
-{
-    char root[OmniPlugins::PathCapacity];
-    EnterCriticalSection(&g_connectXLock);
-    strcpy(root, g_connectXRoot[0] ? g_connectXRoot : "ConX:");
-    LeaveCriticalSection(&g_connectXLock);
-    char directory[OmniPlugins::PathCapacity], pattern[OmniPlugins::PathCapacity];
-    if (!OmniPlugins::ConnectXProbePaths(root, directory, pattern, sizeof(directory)))
-        return false;
-    const DWORD attributes = GetFileAttributesA(directory);
-    if (attributes != (DWORD)-1 && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
-        return true;
-    WIN32_FIND_DATAA found;
-    HANDLE find = FindFirstFileA(pattern, &found);
-    if (find != INVALID_HANDLE_VALUE)
-    {
-        FindClose(find);
-        return true;
-    }
-    return false;
-}
-
-static void ConnectXProcessRequest()
-{
-    char server[sizeof(g_connectXServer)], share[sizeof(g_connectXShare)];
-    bool run = false, testOnly = false;
-    unsigned long ticket = 0;
-    EnsureConnectXConnLock();
-    EnterCriticalSection(&g_connectXConnLock);
-    if (g_connectXConnectRequested && g_connectXConn.IsConnecting(g_connectXRequestTicket))
-    {
-        run = true;
-        testOnly = g_connectXTestOnly;
-        ticket = g_connectXRequestTicket;
-        strcpy(server, g_connectXServer);
-        strcpy(share, g_connectXShare);
-        g_connectXConnectRequested = false;
-        InterlockedExchange(&g_connectXTestResult, -1);
-    }
-    LeaveCriticalSection(&g_connectXConnLock);
-    if (!run)
-        return;
-    // A short TCP check to the SMB port. This proves the PC is reachable; it
-    // is not a mount and does not report Connected on its own.
-    const int reachable = ProbeTcpPort(server, 445);
-    EnterCriticalSection(&g_connectXConnLock);
-    if (!g_connectXConn.IsConnecting(ticket))
-    {
-        LeaveCriticalSection(&g_connectXConnLock);
-        return; // disconnected while the TCP check ran
-    }
-    if (testOnly)
-    {
-        g_connectXConn.Cancel();
-        InterlockedExchange(&g_connectXTestResult, reachable == 1 ? 1 : 0);
-        if (reachable != 1)
-            _snprintf(g_connectXMessage, sizeof(g_connectXMessage), "%s",
-                      OmniPlugins::ConnectXErrorText(OmniPlugins::CXErrorServerUnreachable));
-        else if (ConnectXShareReadable())
-            _snprintf(g_connectXMessage, sizeof(g_connectXMessage), "%s",
-                      "Server answered and ConX: is readable.");
-        else
-            _snprintf(g_connectXMessage, sizeof(g_connectXMessage), "%s",
-                      "Server answered on TCP 445, but ConX: is not mounted. The native ConnectX mount API is not available in this build.");
-        g_connectXMessage[sizeof(g_connectXMessage) - 1] = '\0';
-        LeaveCriticalSection(&g_connectXConnLock);
-        return;
-    }
-    if (reachable != 1)
-    {
-        g_connectXConn.Fail(ticket, OmniPlugins::CXErrorServerUnreachable);
-        _snprintf(g_connectXMessage, sizeof(g_connectXMessage), "%s",
-                  OmniPlugins::ConnectXErrorText(OmniPlugins::CXErrorServerUnreachable));
-    }
-    else if (ConnectXShareReadable())
-    {
-        g_connectXConn.Complete(ticket);
-        _snprintf(g_connectXMessage, sizeof(g_connectXMessage), "%s",
-                  "Connected. ConX: is readable.");
-    }
-    else
-    {
-        // Deliberately fail closed: TCP reachability is not a mount. The
-        // module has no exported call that takes server, share, user or
-        // password, and its host callback tables are not documented.
-        g_connectXConn.Fail(ticket, OmniPlugins::CXErrorMountUnavailable);
-        _snprintf(g_connectXMessage, sizeof(g_connectXMessage), "%s",
-                  OmniPlugins::ConnectXErrorText(OmniPlugins::CXErrorMountUnavailable));
-    }
-    g_connectXMessage[sizeof(g_connectXMessage) - 1] = '\0';
-    LeaveCriticalSection(&g_connectXConnLock);
-}
-
-void ConnectXBeginConnect(const char *server, const char *share, const char *user, bool testOnly)
-{
-    EnsureConnectXConnLock();
-    EnterCriticalSection(&g_connectXConnLock);
-    if (g_connectXConn.state == OmniPlugins::ConnectXConnecting)
-    {
-        LeaveCriticalSection(&g_connectXConnLock);
-        return;
-    }
-    strncpy(g_connectXServer, server ? server : "", sizeof(g_connectXServer) - 1);
-    g_connectXServer[sizeof(g_connectXServer) - 1] = '\0';
-    strncpy(g_connectXShare, share ? share : "", sizeof(g_connectXShare) - 1);
-    g_connectXShare[sizeof(g_connectXShare) - 1] = '\0';
-    strncpy(g_connectXUser, user ? user : "", sizeof(g_connectXUser) - 1);
-    g_connectXUser[sizeof(g_connectXUser) - 1] = '\0';
-    g_connectXRequestTicket = g_connectXConn.Begin();
-    g_connectXConnectRequested = true;
-    g_connectXTestOnly = testOnly;
-    g_connectXMessage[0] = '\0';
-    InterlockedExchange(&g_connectXTestResult, -1);
-    LeaveCriticalSection(&g_connectXConnLock);
-    dprintf("[connectx] %s requested for %s\\%s\n", testOnly ? "test" : "connect",
-            g_connectXServer, g_connectXShare);
-    if (g_connectXEvent != NULL)
-        SetEvent(g_connectXEvent);
-}
-
-void ConnectXDisconnect()
-{
-    EnsureConnectXConnLock();
-    EnterCriticalSection(&g_connectXConnLock);
-    const bool wasBusy = g_connectXConn.state != OmniPlugins::ConnectXDisconnected;
-    g_connectXConn.Disconnect();
-    g_connectXConnectRequested = false;
-    g_connectXTestOnly = false;
-    _snprintf(g_connectXMessage, sizeof(g_connectXMessage), "%s",
-              wasBusy ? "Disconnected. No ConX: mount owned by Omni was changed." : "Disconnected.");
-    g_connectXMessage[sizeof(g_connectXMessage) - 1] = '\0';
-    LeaveCriticalSection(&g_connectXConnLock);
-    dprintf("[connectx] disconnect requested; existing mounts are left alone\n");
-    if (g_connectXEvent != NULL)
-        SetEvent(g_connectXEvent);
-}
-
-int ConnectXConnectionState()
-{
-    EnsureConnectXConnLock();
-    EnterCriticalSection(&g_connectXConnLock);
-    const int state = (int)g_connectXConn.state;
-    LeaveCriticalSection(&g_connectXConnLock);
-    return state;
-}
-
-int ConnectXTestState()
-{
-    return (int)InterlockedCompareExchange(&g_connectXTestResult, 0, 0);
-}
-
-const char *ConnectXConnectionMessage()
-{
-    return g_connectXMessage;
-}
-
-static DWORD WINAPI ConnectXProbeWorker(LPVOID)
-{
-    for (;;)
-    {
-        ConnectXProcessRequest();
-        char root[OmniPlugins::PathCapacity];
-        EnterCriticalSection(&g_connectXLock);
-        strcpy(root, g_connectXRoot);
-        const unsigned long generation = g_connectXGeneration;
-        LeaveCriticalSection(&g_connectXLock);
-        if (*root)
-        {
-            char directory[OmniPlugins::PathCapacity], pattern[OmniPlugins::PathCapacity];
-            bool mounted = false;
-            if (OmniPlugins::ConnectXProbePaths(root, directory, pattern, sizeof(directory)))
-            {
-                const DWORD attributes = GetFileAttributesA(directory);
-                mounted = attributes != (DWORD)-1 && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-                if (!mounted)
-                {
-                    WIN32_FIND_DATAA found;
-                    HANDLE find = FindFirstFileA(pattern, &found);
-                    if (find != INVALID_HANDLE_VALUE)
-                    {
-                        FindClose(find);
-                        mounted = true;
-                    }
-                }
-            }
-            EnterCriticalSection(&g_connectXLock);
-            // A completed SMB request for an old root/disabled provider
-            // must not overwrite the new configuration's status.
-            if (generation == g_connectXGeneration)
-            {
-                InterlockedExchange(&g_connectXChecked, (LONG)GetTickCount());
-                InterlockedExchange(&g_connectXState, mounted ? 1 : 0);
-            }
-            LeaveCriticalSection(&g_connectXLock);
-        }
-        WaitForSingleObject(g_connectXEvent, 3000);
-    }
-    return 0;
-}
-
-static void ConfigureConnectXProbe(bool enabled, const char *root)
-{
-    EnsureConnectXConnLock();
-    if (!enabled)
-    {
-        EnterCriticalSection(&g_connectXConnLock);
-        g_connectXConn.Disconnect();
-        g_connectXConnectRequested = false;
-        g_connectXTestOnly = false;
-        LeaveCriticalSection(&g_connectXConnLock);
-    }
-    if (!g_connectXLockReady)
-    {
-        InitializeCriticalSection(&g_connectXLock);
-        g_connectXLockReady = true;
-    }
-    const char *next = enabled && OmniPlugins::IsConnectXScanRoot(root) &&
-        strlen(root) + 3 < sizeof(g_connectXRoot) ? root : "";
-    EnterCriticalSection(&g_connectXLock);
-    if (strcmp(g_connectXRoot, next) != 0)
-    {
-        strcpy(g_connectXRoot, next);
-        ++g_connectXGeneration;
-        InterlockedExchange(&g_connectXState, -1);
-    }
-    InterlockedExchange(&g_connectXEnabled, enabled ? 1 : 0);
-    LeaveCriticalSection(&g_connectXLock);
-    if (enabled && g_connectXEvent == NULL)
-        g_connectXEvent = CreateEvent(NULL, FALSE, FALSE, NULL);
-    if (enabled && g_connectXThread == NULL && g_connectXEvent != NULL)
-        g_connectXThread = CreateThread(NULL, 64 * 1024, ConnectXProbeWorker, NULL, 0, NULL);
-    if (enabled && g_connectXThread == NULL)
-        InterlockedExchange(&g_connectXState, 0);
-    if (g_connectXEvent != NULL)
-        SetEvent(g_connectXEvent);
-}
-
-int ConnectXProbeState()
-{
-    if (InterlockedCompareExchange(&g_connectXEnabled, 0, 0) == 0)
-        return -1;
-    const LONG state = InterlockedCompareExchange(&g_connectXState, 0, 0);
-    if (state == 1 && GetTickCount() - (DWORD)InterlockedCompareExchange(&g_connectXChecked, 0, 0) > 12000)
-        return 0; // stale SMB success, e.g. the share stopped answering
-    return (int)state;
-}
-
-// Unknown NetISO server addresses preserve legacy launcher behavior. For
-// ConnectX a readable mounted share is required before touching its files.
-static bool NetworkReachableProbe(unsigned networkIdentity)
-{
-    if (networkIdentity == OmniPlugins::NetworkNetIso)
-        return NetIsoProbeState() != 0;
-    if (networkIdentity == OmniPlugins::NetworkConnectX)
-        return ConnectXProbeState() == 1;
-    return true;
 }
 
 static OmniPlugins::Services PluginServices()
@@ -753,7 +221,7 @@ static OmniPlugins::Services PluginServices()
     OmniPlugins::Services services;
     memset(&services, 0, sizeof(services));
     services.isFile = IsFile;
-    services.networkReachable = NetworkReachableProbe;
+    services.networkReachable = NULL;
     return services;
 }
 
@@ -763,7 +231,7 @@ static const OmniPlugins::PluginDescriptor *PluginForFolder(const char *folder)
         return NULL;
     const OmniPlugins::Request request = { folder };
     const OmniPlugins::PluginDescriptor *plugins = OmniPlugins::BuiltInPlugins();
-    for (int i = 0; i < OmniPlugins::BuiltinPluginCount; ++i)
+    for (int i = 0; i < OmniPlugins::BuiltInPluginCount(); ++i)
         if (OmniPlugins::ValidDescriptor(plugins[i]) && plugins[i].claims && plugins[i].claims(request))
             return &plugins[i];
     return NULL;
@@ -773,7 +241,7 @@ bool IsPluginManagedGame(const InstalledGame &game)
 {
     const OmniPlugins::Request request = { game.packagePath };
     return game.folder && OmniPlugins::ManagedFolder(
-        request, OmniPlugins::BuiltInPlugins(), OmniPlugins::BuiltinPluginCount);
+        request, OmniPlugins::BuiltInPlugins(), (size_t)OmniPlugins::BuiltInPluginCount());
 }
 
 const char *PluginNetworkName(const InstalledGame &game)
@@ -797,19 +265,17 @@ bool IsPluginNetworkFolder(const char *folder)
         return false;
     const OmniPlugins::Request request = { folder };
     return OmniPlugins::NetworkManagedFolder(
-        request, OmniPlugins::BuiltInPlugins(), OmniPlugins::BuiltinPluginCount);
+        request, OmniPlugins::BuiltInPlugins(), (size_t)OmniPlugins::BuiltInPluginCount());
 }
 
 bool PluginGameOffline(const InstalledGame &game)
 {
     if (!game.folder)
         return false;
-    if (IsAddedNetworkLocationFolder(game.packagePath))
-        return PrepareNetworkLocationLaunch(game.packagePath).action != OmniPlugins::LaunchDefaultXex;
     const OmniPlugins::PluginDescriptor *d = PluginForFolder(game.packagePath);
     if (!d || d->networkIdentity == OmniPlugins::NetworkNone)
         return false;
-    return !NetworkReachableProbe(d->networkIdentity);
+    return false; // no network probe is compiled into the core build
 }
 
 static OmniPlugins::LaunchPlan PreparePluginLaunch(const InstalledGame &game)
@@ -817,8 +283,6 @@ static OmniPlugins::LaunchPlan PreparePluginLaunch(const InstalledGame &game)
     if (!game.folder)
         return IsPluginNetworkFolder(game.packagePath) ?
             OmniPlugins::BlockedPlan(0, "Network shares support folder games only.") : OmniPlugins::EmptyPlan();
-    if (IsAddedNetworkLocationFolder(game.packagePath))
-        return PrepareNetworkLocationLaunch(game.packagePath);
     const OmniPlugins::Request request = { game.packagePath };
     const OmniPlugins::Services services = PluginServices();
     return OmniPlugins::ResolveBuiltInLaunch(request, services, g_pluginState);
@@ -854,8 +318,6 @@ static OmniPlugins::LaunchPlan PreparePathPluginLaunch(const char *file)
     if (!ParentFolderOfFile(file, folder, sizeof(folder)))
         return IsPluginNetworkFolder(file) ?
             OmniPlugins::BlockedPlan(0, "Invalid network game path.") : OmniPlugins::EmptyPlan();
-    if (IsAddedNetworkLocationFolder(folder))
-        return PrepareNetworkLocationLaunch(folder);
     const OmniPlugins::Request request = { folder };
     const OmniPlugins::Services services = PluginServices();
     return OmniPlugins::ResolveBuiltInLaunch(request, services, g_pluginState);

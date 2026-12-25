@@ -18,34 +18,13 @@ void LaunchInstalledGame(const InstalledGame &game);
 
 // Source-level plugin settings and preflight for the library launch UI.
 namespace OmniPlugins { struct PluginState; }
-void ConfigureLaunchPlugins(const OmniPlugins::PluginState &state, const char *connectXRoot);
-// Network library locations added under Settings. Their extracted games scan
-// and launch like local games even when the ConnectX plugin switch is off.
-void ConfigureLaunchNetworkLocations(const char *const *paths, int count);
+void ConfigureLaunchPlugins(const OmniPlugins::PluginState &state);
 bool IsPluginManagedGame(const InstalledGame &game);
 const char *PluginLaunchBlockReason(const InstalledGame &game);
 // Same preflight for a file path, so the Files browser and app launch cannot
 // bypass the provider guard for an executable inside a managed folder.
 const char *PluginLaunchBlockReasonForPath(const char *file);
 
-// Network-provider (NetISO) helpers. The PC server's private IPv4 address
-// comes from settings.txt's "netiso-pc: " line; empty means unknown, which is
-// treated as online. Offline is computed from the provider's explicit network
-// identity and a short loopback connection test to port 4323.
-void ConfigureNetIsoProbe(const char *host);
-// Cached, non-blocking status: -1 unknown, 0 offline, 1 reachable.
-int NetIsoProbeState();
-int ConnectXProbeState();
-
-// ConnectX settings workflow (ConnectXConnection.h). The worker validates TCP
-// reachability and ConX: readability; password validation happens before
-// this call and the password is not kept here or logged. State is one of
-// OmniPlugins::ConnectXState; message is static text for the status line.
-void ConnectXBeginConnect(const char *server, const char *share, const char *user, bool testOnly);
-void ConnectXDisconnect();
-int ConnectXConnectionState();
-int ConnectXTestState(); // -1 unknown, 0 test failed, 1 TCP reachable
-const char *ConnectXConnectionMessage();
 bool IsPluginNetworkGame(const InstalledGame &game);
 bool IsPluginNetworkFolder(const char *folder);
 const char *PluginNetworkName(const InstalledGame &game);

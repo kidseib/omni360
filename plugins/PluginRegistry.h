@@ -1,76 +1,99 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Compile-time registry of the trusted built-in network providers. Plugins
-// are installed only from an external catalog source; Omni360 ships no
-// bundled plugin packages or bundled catalog.
+// Plugin host registry. The core Omni360 dashboard compiles no plugins: plugin
+// source lives in kidseib/omni360-community-plugins and plugin records come
+// from catalog sources added by the user (Settings > Plugins). A build that
+// embeds trusted provider code can still register a descriptor at runtime.
 #ifndef OMNI_PLUGIN_REGISTRY_H
 #define OMNI_PLUGIN_REGISTRY_H
 #include "sdk/PluginHost.h"
-#include "netiso/NetIsoLaunchProvider.h"
-#include "connectx/ConnectXLaunchProvider.h"
 
 namespace OmniPlugins
 {
-enum BuiltinPlugin { PluginNetIso, PluginConnectX, BuiltinPluginCount };
+enum
+{
+    MaxPlugins = 8,
+    MaxPluginDescriptors = 8,
+    PluginVersionCapacity = 24,
+    PluginIdCapacity = 24,
+    PluginNameCapacity = 64,
+    PluginDescriptionCapacity = 160
+};
+
+// Compiled, trusted descriptors registered by an embedding build. The core
+// registers none.
+inline PluginDescriptor *DescriptorTable()
+{
+    static PluginDescriptor table[MaxPluginDescriptors];
+    return table;
+}
+
+inline int &DescriptorCount()
+{
+    static int count = 0;
+    return count;
+}
+
+inline bool RegisterPluginDescriptor(const PluginDescriptor &d)
+{
+    if (!ValidDescriptor(d) || DescriptorCount() >= MaxPluginDescriptors)
+        return false;
+    for (int i = 0; i < DescriptorCount(); ++i)
+        if (strcmp(DescriptorTable()[i].id, d.id) == 0)
+            return false;
+    DescriptorTable()[DescriptorCount()++] = d;
+    return true;
+}
+
+inline void ClearPluginDescriptors()
+{
+    DescriptorCount() = 0;
+}
 
 inline const PluginDescriptor *BuiltInPlugins()
 {
-    static const PluginDescriptor descriptors[BuiltinPluginCount] = {
-        { PluginSdkVersion, sizeof(PluginDescriptor), "netiso", "Network games (NetISO)",
-          "Launch existing network tiles. Requires a working NetISO driver and PC server.",
-          "plugin-netiso: ", false, ClaimsNetIso, NetIsoProvider, 0, NetworkNetIso, "NetISO" },
-        { PluginSdkVersion, sizeof(PluginDescriptor), "connectx", "Network games (ConnectX)",
-          "Read and launch extracted games on an existing ConX: SMB mount. Requires compatible ConnectX.",
-          "plugin-connectx: ", false, ClaimsConnectX, ConnectXProvider, 0, NetworkConnectX, "ConnectX" }
-    };
-    return descriptors;
+    return DescriptorTable();
 }
 
-// Stable ID and built-in version metadata for the compiled providers. This
-// is not an installable catalog: offers come only from user-added sources.
-struct PluginPackage
+inline int BuiltInPluginCount()
 {
-    const char *id;
-    const char *version;
-    unsigned sdkVersion;
+    return DescriptorCount();
+}
+
+// One plugin record known to this console. Records are created from settings
+// keys and catalog offers; they carry no executable code.
+struct PluginRecord
+{
+    char id[PluginIdCapacity];
+    char name[PluginNameCapacity];
+    char description[PluginDescriptionCapacity];
+    char version[PluginVersionCapacity];
+    bool installed;
+    bool enabled;
+    bool community;
 };
-
-inline const PluginPackage *CompiledPluginVersions()
-{
-    static const PluginPackage packages[BuiltinPluginCount] = {
-        { "netiso", "1.0.0", PluginSdkVersion },
-        { "connectx", "1.0.0", PluginSdkVersion }
-    };
-    return packages;
-}
-
-// Lifecycle actions. There is no bundled install action; InstallPlugin is
-// kept only so old callers are rejected cleanly.
-enum PluginAction { InstallPlugin, EnablePlugin, DisablePlugin, UninstallPlugin, InstallCommunityPlugin, UpdatePlugin };
-enum { PluginVersionCapacity = 24 };
 
 struct PluginState
 {
-    bool installed[BuiltinPluginCount];
-    bool enabled[BuiltinPluginCount];
-    bool community[BuiltinPluginCount];
-    char version[BuiltinPluginCount][PluginVersionCapacity];
-    PluginState()
-    {
-        for (int i = 0; i < BuiltinPluginCount; ++i)
-        {
-            installed[i] = enabled[i] = community[i] = false;
-            version[i][0] = '\0';
-        }
-    }
+    int count;
+    PluginRecord plugins[MaxPlugins];
+    PluginState() : count(0) {}
 };
 
-inline bool ValidPluginIndex(int index)
+enum PluginAction { InstallPlugin, EnablePlugin, DisablePlugin, UninstallPlugin, InstallCommunityPlugin, UpdatePlugin };
+enum { DefaultPluginVersion = 0 }; // marker: use "1.0.0"
+
+inline bool ValidPluginId(const char *id)
 {
-    if (index < 0 || index >= BuiltinPluginCount) return false;
-    const PluginDescriptor &d = BuiltInPlugins()[index];
-    const PluginPackage &p = CompiledPluginVersions()[index];
-    return ValidDescriptor(d) && p.id && p.version && *p.version &&
-        p.sdkVersion == PluginSdkVersion && strcmp(p.id, d.id) == 0;
+    if (!id || !*id) return false;
+    const size_t n = strlen(id);
+    if (n >= PluginIdCapacity) return false;
+    for (size_t i = 0; i < n; ++i)
+    {
+        const char c = id[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_'))
+            return false;
+    }
+    return true;
 }
 
 inline bool ValidPluginVersion(const char *s)
@@ -97,6 +120,54 @@ inline bool ValidPluginVersion(const char *s)
     return digits > 0 && parts == 3;
 }
 
+inline int FindPlugin(const PluginState &state, const char *id)
+{
+    if (!id) return -1;
+    for (int i = 0; i < state.count; ++i)
+        if (strcmp(state.plugins[i].id, id) == 0)
+            return i;
+    return -1;
+}
+
+inline bool ValidPluginIndex(const PluginState &state, int index)
+{
+    return index >= 0 && index < state.count && ValidPluginId(state.plugins[index].id);
+}
+
+inline int AddPlugin(PluginState &state, const char *id, const char *name = 0,
+                     const char *description = 0, const char *version = 0)
+{
+    if (!ValidPluginId(id)) return -1;
+    const int existing = FindPlugin(state, id);
+    if (existing >= 0)
+    {
+        PluginRecord &r = state.plugins[existing];
+        if (name && *name) { strncpy(r.name, name, sizeof(r.name) - 1); r.name[sizeof(r.name) - 1] = '\0'; }
+        if (description) { strncpy(r.description, description, sizeof(r.description) - 1); r.description[sizeof(r.description) - 1] = '\0'; }
+        return existing;
+    }
+    if (state.count >= MaxPlugins) return -1;
+    PluginRecord &r = state.plugins[state.count];
+    memset(&r, 0, sizeof(r));
+    strcpy(r.id, id);
+    strncpy(r.name, name && *name ? name : id, sizeof(r.name) - 1);
+    if (description) strncpy(r.description, description, sizeof(r.description) - 1);
+    strcpy(r.version, version && ValidPluginVersion(version) ? version : "1.0.0");
+    r.installed = r.enabled = r.community = false;
+    return state.count++;
+}
+
+// "plugin-<id>: " in settings.txt
+inline void PluginSettingKey(const char *id, char *out, size_t capacity)
+{
+    out[0] = '\0';
+    if (!id || !capacity) return;
+    if (strlen(id) + strlen("plugin-: ") + 1 > capacity) return;
+    strcpy(out, "plugin-");
+    strcat(out, id);
+    strcat(out, ": ");
+}
+
 // "plugin-netiso: " -> "plugin-netiso-version: "
 inline void PluginVersionKey(const char *settingKey, char *out, size_t capacity)
 {
@@ -116,121 +187,129 @@ inline void PluginVersionKey(const char *settingKey, char *out, size_t capacity)
 // unknown values are fail-closed. Fresh installations always start off.
 inline bool SetEnabled(PluginState &state, int index, const char *value)
 {
-    if (!ValidPluginIndex(index)) return false;
+    if (!ValidPluginIndex(state, index)) return false;
     const bool on = value && (strcmp(value, "yes") == 0 ||
         strcmp(value, "on") == 0 || strcmp(value, "1") == 0 || strcmp(value, "community-on") == 0);
     const bool off = value && (strcmp(value, "off") == 0 || strcmp(value, "community-off") == 0);
-    state.community[index] = value && (strcmp(value, "community-on") == 0 || strcmp(value, "community-off") == 0);
-    state.installed[index] = on || off;
-    state.enabled[index] = on;
-    if (!state.installed[index])
-        strcpy(state.version[index], CompiledPluginVersions()[index].version);
+    PluginRecord &r = state.plugins[index];
+    r.community = value && (strcmp(value, "community-on") == 0 || strcmp(value, "community-off") == 0);
+    r.installed = on || off;
+    r.enabled = on;
     return true;
 }
 
 typedef bool (*ReadPluginSetting)(const char *key, char *out, size_t outSize);
 typedef bool (*WritePluginSetting)(const char *key, const char *value);
 
+// Loads install state for the records already in state. Records come from the
+// settings keys on disk (the caller adds them) and from catalog offers.
 inline void LoadPluginSettings(PluginState &state, ReadPluginSetting read)
 {
-    state = PluginState();
-    for (int i = 0; i < BuiltinPluginCount; ++i)
+    for (int i = 0; i < state.count; ++i)
     {
-        if (!ValidPluginIndex(i)) continue;
-        strcpy(state.version[i], CompiledPluginVersions()[i].version);
-        char value[32];
+        PluginRecord &r = state.plugins[i];
+        r.installed = r.enabled = r.community = false;
+        if (!ValidPluginVersion(r.version)) strcpy(r.version, "1.0.0");
+        if (!read) continue;
+        char key[64], value[32];
+        PluginSettingKey(r.id, key, sizeof(key));
         value[0] = '\0';
-        if (read && read(BuiltInPlugins()[i].settingKey, value, sizeof(value)))
+        if (key[0] && read(key, value, sizeof(value)))
         {
             value[sizeof(value) - 1] = '\0';
             SetEnabled(state, i, value);
         }
-        char key[64], version[PluginVersionCapacity];
-        PluginVersionKey(BuiltInPlugins()[i].settingKey, key, sizeof(key));
+        char versionKey[80], version[PluginVersionCapacity];
+        PluginVersionKey(key, versionKey, sizeof(versionKey));
         version[0] = '\0';
-        if (state.installed[i] && key[0] &&
-            read && read(key, version, sizeof(version)))
+        if (r.installed && versionKey[0] && read(versionKey, version, sizeof(version)))
         {
             version[sizeof(version) - 1] = '\0';
             if (ValidPluginVersion(version))
-                strcpy(state.version[i], version);
+                strcpy(r.version, version);
         }
     }
 }
 
 // Keep the legacy yes/off values for rollback to earlier previews. An
-// uninstalled provider writes "not-installed", which older previews also
-// interpret as disabled. Write just one key and commit in-memory only on
-// success.
-inline bool SavePluginEnabled(int index, const PluginState &state, WritePluginSetting write)
+// uninstalled plugin writes "not-installed". Write just one key and commit
+// in-memory only on success.
+inline bool SavePluginEnabled(const PluginState &state, int index, WritePluginSetting write)
 {
-    if (!ValidPluginIndex(index) || !state.installed[index] || !write) return false;
-    return write(BuiltInPlugins()[index].settingKey, state.community[index] ?
-        (state.enabled[index] ? "community-on" : "community-off") : (state.enabled[index] ? "yes" : "off"));
-}
-
-inline bool SavePluginVersion(int index, const char *version, WritePluginSetting write)
-{
-    if (!ValidPluginIndex(index) || !write || !ValidPluginVersion(version)) return false;
+    if (!ValidPluginIndex(state, index) || !state.plugins[index].installed || !write) return false;
     char key[64];
-    PluginVersionKey(BuiltInPlugins()[index].settingKey, key, sizeof(key));
-    return key[0] && write(key, version);
+    PluginSettingKey(state.plugins[index].id, key, sizeof(key));
+    const PluginRecord &r = state.plugins[index];
+    return key[0] && write(key, r.community ?
+        (r.enabled ? "community-on" : "community-off") : (r.enabled ? "yes" : "off"));
 }
 
-// version is used by InstallCommunityPlugin and UpdatePlugin; when omitted,
-// the compiled built-in version is recorded.
+inline bool SavePluginVersion(const PluginState &state, int index, const char *version, WritePluginSetting write)
+{
+    if (!ValidPluginIndex(state, index) || !write || !ValidPluginVersion(version)) return false;
+    char key[64], versionKey[80];
+    PluginSettingKey(state.plugins[index].id, key, sizeof(key));
+    PluginVersionKey(key, versionKey, sizeof(versionKey));
+    return versionKey[0] && write(versionKey, version);
+}
+
+// version is the catalog offer's version for InstallCommunityPlugin and
+// UpdatePlugin; when omitted, the record's current version or "1.0.0" is used.
 inline bool ApplyPluginAction(PluginState &state, int index, PluginAction action, WritePluginSetting write,
                               bool allowCommunity = false, const char *version = 0)
 {
-    if (!ValidPluginIndex(index) || !write) return false;
+    if (!ValidPluginIndex(state, index) || !write) return false;
     // No bundled plugins are offered, so a local install is always refused.
     if (action == InstallPlugin) return false;
+    const PluginRecord &current = state.plugins[index];
     if (!allowCommunity && (action == InstallCommunityPlugin || action == UpdatePlugin ||
-        (action == EnablePlugin && state.community[index])))
+        (action == EnablePlugin && current.community)))
         return false;
     PluginState next = state;
     char nextVersion[PluginVersionCapacity];
-    strcpy(nextVersion, version && ValidPluginVersion(version) ?
-        version : CompiledPluginVersions()[index].version);
+    strcpy(nextVersion, version && ValidPluginVersion(version) ? version : current.version);
     switch (action)
     {
     case InstallCommunityPlugin:
-        if (next.installed[index]) return false;
-        next.installed[index] = true;
-        next.enabled[index] = false;
-        next.community[index] = true;
-        strcpy(next.version[index], nextVersion);
+        if (next.plugins[index].installed) return false;
+        next.plugins[index].installed = true;
+        next.plugins[index].enabled = false;
+        next.plugins[index].community = true;
+        strcpy(next.plugins[index].version, nextVersion);
         break;
     case UpdatePlugin:
-        if (!next.installed[index] || strcmp(next.version[index], nextVersion) == 0) return false;
-        strcpy(next.version[index], nextVersion);
+        if (!next.plugins[index].installed || strcmp(next.plugins[index].version, nextVersion) == 0) return false;
+        strcpy(next.plugins[index].version, nextVersion);
         break;
     case EnablePlugin:
-        if (!next.installed[index] || next.enabled[index]) return false;
-        next.enabled[index] = true;
+        if (!next.plugins[index].installed || next.plugins[index].enabled) return false;
+        next.plugins[index].enabled = true;
         break;
     case DisablePlugin:
-        if (!next.installed[index] || !next.enabled[index]) return false;
-        next.enabled[index] = false;
+        if (!next.plugins[index].installed || !next.plugins[index].enabled) return false;
+        next.plugins[index].enabled = false;
         break;
     case UninstallPlugin:
-        if (!next.installed[index] || next.enabled[index]) return false;
-        next.installed[index] = false;
-        next.enabled[index] = false;
-        next.community[index] = false;
-        strcpy(next.version[index], CompiledPluginVersions()[index].version);
+        if (!next.plugins[index].installed || next.plugins[index].enabled) return false;
+        next.plugins[index].installed = false;
+        next.plugins[index].enabled = false;
+        next.plugins[index].community = false;
+        strcpy(next.plugins[index].version, "1.0.0");
         break;
     default: return false;
     }
     if (action == InstallCommunityPlugin || action == UpdatePlugin)
     {
-        if (!SavePluginVersion(index, next.version[index], write)) return false;
+        if (!SavePluginVersion(next, index, next.plugins[index].version, write)) return false;
     }
     if (action != UpdatePlugin)
     {
-        const char *value = !next.installed[index] ? "not-installed" : next.community[index] ?
-            (next.enabled[index] ? "community-on" : "community-off") : (next.enabled[index] ? "yes" : "off");
-        if (!write(BuiltInPlugins()[index].settingKey, value)) return false;
+        char key[64];
+        PluginSettingKey(next.plugins[index].id, key, sizeof(key));
+        const PluginRecord &r = next.plugins[index];
+        const char *value = !r.installed ? "not-installed" : r.community ?
+            (r.enabled ? "community-on" : "community-off") : (r.enabled ? "yes" : "off");
+        if (!key[0] || !write(key, value)) return false;
     }
     state = next;
     return true;
@@ -239,17 +318,25 @@ inline bool ApplyPluginAction(PluginState &state, int index, PluginAction action
 inline void MaskCommunityPlugins(PluginState &state, bool allowed)
 {
     if (!allowed)
-        for (int i=0;i<BuiltinPluginCount; ++i)
-            if (state.community[i]) state.enabled[i] = false;
+        for (int i = 0; i < state.count; ++i)
+            if (state.plugins[i].community) state.plugins[i].enabled = false;
 }
 
+// Resolves a launch through the compiled descriptors registered in this
+// build. A descriptor is active only when its plugin record is installed and
+// enabled. With no registered descriptors (the core build) every folder is
+// unclaimed and ordinary launch rules apply.
 inline LaunchPlan ResolveBuiltInLaunch(const Request &request, const Services &services,
-                                     const PluginState &state)
+                                       const PluginState &state)
 {
-    bool active[BuiltinPluginCount];
-    for (int i = 0; i < BuiltinPluginCount; ++i)
-        active[i] = state.installed[i] && state.enabled[i];
-    return ResolveManagedLaunch(request, services, BuiltInPlugins(), active, BuiltinPluginCount);
+    const int count = DescriptorCount();
+    bool active[MaxPluginDescriptors];
+    for (int i = 0; i < count; ++i)
+    {
+        const int record = FindPlugin(state, DescriptorTable()[i].id);
+        active[i] = record >= 0 && state.plugins[record].installed && state.plugins[record].enabled;
+    }
+    return ResolveManagedLaunch(request, services, DescriptorTable(), active, (size_t)count);
 }
 }
 #endif
