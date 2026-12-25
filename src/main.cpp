@@ -30,6 +30,8 @@ end-to-end on real hardware against a real 27-game library.
 #include "../plugins/PluginRegistry.h"
 #include "../plugins/connectx/ConnectXConnection.h"
 #include "../plugins/catalog/CommunityCatalog.h"
+#include "../plugins/connectx/ConnectXConfig.h"
+#include "../plugins/connectx/ConnectXMount.h"
 #include "Trainers.h" // the cheat picker
 #include "LibraryCache.h"
 #include "Recents.h"
@@ -4322,6 +4324,12 @@ static bool SetSettingsValue(const char *key, const char *value)
 
 static OmniPlugins::PluginState g_pluginSettings;
 static bool g_allowCommunityPlugins = false; // UI thread, persisted off by default
+// ConnectX settings in settings.txt: server, share, folder and username.
+// The password is session memory only and is never written or logged.
+static char g_connectXPassword[OmniPlugins::ConnectXPasswordCapacity];
+#define CONNECTX_SERVER_KEY "connectx-server: "
+#define CONNECTX_SHARE_KEY  "connectx-share: "
+#define CONNECTX_USER_KEY   "connectx-user: "
 
 static bool ReadPluginSettingFromFile(const char *key, char *out, size_t outSize)
 {
@@ -4337,11 +4345,13 @@ static bool WritePluginSettingToFile(const char *key, const char *value)
 // Reloaded at startup and after every toggle, so the switches in settings.txt
 // are the only source of truth and survive a relaunch.
 static void ConnectXLibraryRoot(char *out, size_t size);
-static void ConnectXRefreshCredentialState();
 
 static void ApplyPluginSettings()
 {
     OmniPlugins::LoadPluginSettings(g_pluginSettings, ReadPluginSettingFromFile);
+    if (!g_pluginSettings.installed[OmniPlugins::PluginConnectX] ||
+        !g_pluginSettings.enabled[OmniPlugins::PluginConnectX])
+        SecureZeroMemory(g_connectXPassword, sizeof(g_connectXPassword));
     char allow[16];
     GetSettingsShort("plugin-community-sources: ", allow, sizeof(allow));
     g_allowCommunityPlugins = strcmp(allow, "yes") == 0;
@@ -4351,7 +4361,6 @@ static void ApplyPluginSettings()
     ConfigureNetIsoProbe(g_pluginSettings.enabled[OmniPlugins::PluginNetIso] ? host : "");
     char root[MAX_TEXT_LENGTH];
     ConnectXLibraryRoot(root, sizeof(root));
-    ConnectXRefreshCredentialState();
     ConfigureLaunchPlugins(g_pluginSettings, root);
 }
 
@@ -4372,9 +4381,8 @@ static void ConnectXLibraryRoot(char *out, size_t size)
 }
 
 // Source discovery only. A public catalog can advertise recognized
-// bundled providers, never download code, write arbitrary paths, or mount
-// a drive. The official publisher has not configured a verified index.
-static const char *const kOfficialPluginCatalog = "";
+// network providers, never download code, write arbitrary paths, mount
+// a drive or set up a driver. Omni360 ships no bundled catalog.
 static const char *const kCommunitySourceKeys[OmniPlugins::CommunitySourceCount] = {
     "plugin-source-1: ", "plugin-source-2: ", "plugin-source-3: "
 };
@@ -4382,11 +4390,12 @@ enum CommunityFetchState { SOURCE_IDLE, SOURCE_FETCHING, SOURCE_READY, SOURCE_ER
 struct CommunitySource
 {
     char url[OmniPlugins::CommunityUrlCapacity];
+    char error[112];
     OmniPlugins::CommunityOffers offers;
     CommunityFetchState state;
     unsigned long generation;
     bool running;
-    CommunitySource() : state(SOURCE_IDLE), generation(0), running(false) { url[0] = '\0'; }
+    CommunitySource() : state(SOURCE_IDLE), generation(0), running(false) { url[0] = '\0'; error[0] = '\0'; }
 };
 static CommunitySource g_communitySources[OmniPlugins::CommunitySourceCount];
 static CRITICAL_SECTION g_communityLock;
@@ -4425,6 +4434,7 @@ static void InvalidateCommunityOffers()
         ++src.generation;
         src.offers=OmniPlugins::CommunityOffers();
         src.state=SOURCE_IDLE;
+        src.error[0]='\0';
     }
     ++g_communityRevision;
     LeaveCriticalSection(&g_communityLock);
@@ -4440,14 +4450,31 @@ static DWORD WINAPI CommunityFetchWorker(LPVOID param)
     CommunityJob *job=(CommunityJob *)param;
     char *body=new char[OmniPlugins::CommunityCatalogMax+1];
     OmniPlugins::CommunityOffers offers;
-    unsigned long long size=OmniPlugins::CommunityCatalogMax;
+    std::string error;
     bool ok=false;
-    if (body)
+    if (!body)
+        error="Out of memory while fetching the catalog.";
+    else
     {
+        memset(body,0,OmniPlugins::CommunityCatalogMax+1);
+        unsigned long long size=OmniPlugins::CommunityCatalogMax;
         const int status=httpRequestHTTPS(job->url,HTTP_GET,NULL,"","",body,&size,false,NULL,0,dprintf);
         // Do not follow redirects or accept partial responses.
-        ok=status==200 && size<=OmniPlugins::CommunityCatalogMax &&
-            OmniPlugins::ParseCommunityCatalog(body,(size_t)size,offers);
+        if (status!=200)
+        {
+            char message[72];
+            _snprintf(message,sizeof(message),status>0 ?
+                "HTTP %d from the source." : "No HTTPS connection (code %d).",status);
+            message[sizeof(message)-1]='\0';
+            error=message;
+        }
+        else if (size>OmniPlugins::CommunityCatalogMax)
+            error="Catalog is larger than 16 KiB.";
+        else
+        {
+            ok=OmniPlugins::ParseCommunityCatalogDetailed(body,(size_t)size,offers,&error);
+            if (!ok && error.empty()) error="Catalog is invalid.";
+        }
         delete[] body;
     }
     EnterCriticalSection(&g_communityLock);
@@ -4457,6 +4484,12 @@ static DWORD WINAPI CommunityFetchWorker(LPVOID param)
     {
         src.offers=ok ? offers : OmniPlugins::CommunityOffers();
         src.state=ok ? SOURCE_READY : SOURCE_ERROR;
+        src.error[0]='\0';
+        if (!ok)
+        {
+            strncpy(src.error,error.c_str(),sizeof(src.error)-1);
+            src.error[sizeof(src.error)-1]='\0';
+        }
     }
     ++g_communityRevision;
     LeaveCriticalSection(&g_communityLock);
@@ -4482,6 +4515,7 @@ static bool RefreshCommunitySource(int slot)
     strcpy(job->url,src.url);
     src.running=true;
     src.state=SOURCE_FETCHING;
+    src.error[0]='\0';
     src.offers=OmniPlugins::CommunityOffers();
     ++g_communityRevision;
     LeaveCriticalSection(&g_communityLock);
@@ -4491,6 +4525,8 @@ static bool RefreshCommunitySource(int slot)
         EnterCriticalSection(&g_communityLock);
         src.running=false;
         src.state=SOURCE_ERROR;
+        strncpy(src.error,"Could not start the fetch thread.",sizeof(src.error)-1);
+        src.error[sizeof(src.error)-1]='\0';
         ++g_communityRevision;
         LeaveCriticalSection(&g_communityLock);
         delete job;
@@ -4499,19 +4535,28 @@ static bool RefreshCommunitySource(int slot)
     CloseHandle(thread);
     return true;
 }
-static bool SaveCommunitySource(int slot,const char *url)
+static bool SaveCommunitySource(int slot,const char *url,std::string *reason = 0)
 {
-    if (!g_allowCommunityPlugins || slot<0 || slot>=OmniPlugins::CommunitySourceCount) return false;
+    if (!g_allowCommunityPlugins || slot<0 || slot>=OmniPlugins::CommunitySourceCount)
+    {
+        if (reason) *reason="Community sources are off.";
+        return false;
+    }
     EnsureCommunitySources();
     std::string normalized;
-    if (*url && !OmniPlugins::NormalizeCommunitySource(url,normalized)) return false;
-    if (!SetSettingsValue(kCommunitySourceKeys[slot],normalized.c_str())) return false;
+    if (*url && !OmniPlugins::NormalizeCommunitySource(url,normalized,reason)) return false;
+    if (!SetSettingsValue(kCommunitySourceKeys[slot],normalized.c_str()))
+    {
+        if (reason) *reason="Could not write settings.txt.";
+        return false;
+    }
     EnterCriticalSection(&g_communityLock);
     CommunitySource &src=g_communitySources[slot];
     strcpy(src.url,normalized.c_str());
     ++src.generation;
     src.offers=OmniPlugins::CommunityOffers();
     src.state=SOURCE_IDLE;
+    src.error[0]='\0';
     ++g_communityRevision;
     LeaveCriticalSection(&g_communityLock);
     return true;
@@ -4528,12 +4573,46 @@ static void EditCommunitySource(int slot)
     NarrowToWide(before,wide,OmniPlugins::CommunityUrlCapacity);
     std::string typed;
     if (OpenKeyboardToString(XUSER_INDEX_ANY,&typed,L"Community plugin source",
-         L"GitHub owner/repository or raw HTTPS catalog.json URL",wide)!=ERROR_SUCCESS) return;
+         L"owner/repository, e.g. kidseib/o360p, or a GitHub catalog link",wide)!=ERROR_SUCCESS) return;
     TrimInPlace(typed);
-    if (!SaveCommunitySource(slot,typed.c_str()))
-        ShowMessageUI("Source not saved","Use a public GitHub owner/repository or a raw HTTPS JSON URL.",NULL);
+    std::string reason;
+    if (!SaveCommunitySource(slot,typed.c_str(),&reason))
+        ShowMessageUI("Source not saved",reason.empty() ?
+            "Enter owner/repository or a public GitHub catalog link." : reason.c_str(),NULL);
     else if (!typed.empty() && !RefreshCommunitySource(slot))
         ShowMessageUI("Source saved","A previous request may still be finishing. Select Refresh again.",NULL);
+}
+
+// Offers from a ready source. Returns the best (highest) offered version for
+// an installed plugin so the UI can show Update when a catalog moves ahead.
+static bool CommunityOfferFor(int index, char *version, size_t versionSize, int *slotOut)
+{
+    if (!g_allowCommunityPlugins || !OmniPlugins::ValidPluginIndex(index)) return false;
+    EnsureCommunitySources();
+    bool found=false;
+    char best[OmniPlugins::PluginVersionCapacity];
+    best[0]='\0';
+    int bestSlot=-1;
+    EnterCriticalSection(&g_communityLock);
+    for (int slot=0;slot<OmniPlugins::CommunitySourceCount;++slot)
+    {
+        const CommunitySource &src=g_communitySources[slot];
+        if (src.state!=SOURCE_READY || src.running || !src.url[0] || !src.offers.match[index]) continue;
+        if (!found || OmniPlugins::ComparePluginVersions(src.offers.version[index],best)>0)
+        {
+            found=true;
+            strcpy(best,src.offers.version[index]);
+            bestSlot=slot;
+        }
+    }
+    LeaveCriticalSection(&g_communityLock);
+    if (found && version && versionSize)
+    {
+        _snprintf(version,versionSize,"%s",best);
+        version[versionSize-1]='\0';
+    }
+    if (slotOut) *slotOut=bestSlot;
+    return found;
 }
 
 static bool ToggleCommunityPlugins()
@@ -4570,49 +4649,44 @@ static bool CommunityOfferHere(int slot,int index)
     LeaveCriticalSection(&g_communityLock);
     return found;
 }
+static bool CommunityOfferVersionForSlot(int slot,int index,char *version,size_t versionSize)
+{
+    if(version && versionSize) version[0]='\0';
+    if(!g_allowCommunityPlugins || slot<0 || slot>=OmniPlugins::CommunitySourceCount ||
+        !OmniPlugins::ValidPluginIndex(index)) return false;
+    EnsureCommunitySources();
+    EnterCriticalSection(&g_communityLock);
+    const CommunitySource &src=g_communitySources[slot];
+    const bool found=src.state==SOURCE_READY && src.running==false && src.url[0] &&
+        src.offers.match[index];
+    if(found && version && versionSize)
+    {
+        _snprintf(version,versionSize,"%s",src.offers.version[index]);
+        version[versionSize-1]='\0';
+    }
+    LeaveCriticalSection(&g_communityLock);
+    return found;
+}
 
 static bool ConfigureNetworkProvider(int index)
 {
-    const bool connectx = index == OmniPlugins::PluginConnectX;
-    if ((!connectx && index != OmniPlugins::PluginNetIso) ||
-        !g_pluginSettings.installed[index])
+    if (index != OmniPlugins::PluginNetIso || !g_pluginSettings.installed[index])
         return false;
-
     char current[MAX_TEXT_LENGTH] = "";
-    if (connectx)
-        ConnectXLibraryRoot(current, sizeof(current));
-    else
-        GetSettingsShort("netiso-pc: ", current, sizeof(current));
+    GetSettingsShort("netiso-pc: ", current, sizeof(current));
     WCHAR wide[MAX_TEXT_LENGTH];
     NarrowToWide(current, wide, MAX_TEXT_LENGTH);
     std::string typed;
-    if (OpenKeyboardToString(XUSER_INDEX_ANY, &typed,
-            connectx ? L"ConnectX game folder" : L"NetISO PC address",
-            connectx ? L"Mounted share: ConX: or ConX:\\Games" :
-                       L"Private IPv4 of the NetISO PC. Leave blank for no probe.",
-            wide) != ERROR_SUCCESS)
+    if (OpenKeyboardToString(XUSER_INDEX_ANY, &typed, L"NetISO PC address",
+            L"Private IPv4 of the NetISO PC. Leave blank for no probe.", wide) != ERROR_SUCCESS)
         return false;
     TrimInPlace(typed);
-    if (connectx)
-    {
-        for (size_t i = 0; i < typed.size(); ++i)
-            if (typed[i] == '/') typed[i] = '\\';
-        while (typed.size() > 5 && typed[typed.size() - 1] == '\\')
-            typed.erase(typed.size() - 1);
-        if (typed.empty()) typed = "ConX:";
-        if (typed.size() >= MAX_TEXT_LENGTH || !OmniPlugins::IsConnectXScanRoot(typed.c_str()))
-        {
-            ShowMessageUI("Invalid share path", "Use ConX: or a folder such as ConX:\\Games.", NULL);
-            return false;
-        }
-    }
-    else if (!typed.empty() && !OmniPlugins::PrivateIPv4(typed.c_str()))
+    if (!typed.empty() && !OmniPlugins::PrivateIPv4(typed.c_str()))
     {
         ShowMessageUI("Invalid PC address", "Enter a private IPv4 address, e.g. 192.168.1.50.", NULL);
         return false;
     }
-
-    if (!SetSettingsValue(connectx ? "connectx-library: " : "netiso-pc: ", typed.c_str()))
+    if (!SetSettingsValue("netiso-pc: ", typed.c_str()))
     {
         ShowMessageUI("Not saved", "Could not write settings.txt.", NULL);
         return false;
@@ -4621,236 +4695,185 @@ static bool ConfigureNetworkProvider(int index)
     return true;
 }
 
-// ConnectX connection settings. Server, share and username live in settings.txt
-// under their own keys. The password lives in a separate file, obfuscated so
-// it is not plain text in settings.txt or an FTP listing; this is NOT strong
-// encryption and the file must stay on the console. It is never logged.
-#define CONNECTX_CRED_FILE "game:\\connectx.cred"
-static bool g_connectXHasPassword = false;
-
-static bool SaveConnectXPassword(const char *password)
+// ----- ConnectX settings (saved) and connection (marked seam) -----
+static void ConnectXConfigFromSettings(OmniPlugins::ConnectXConfig &config)
 {
-    if (!password || !*password)
-    {
-        DeleteFileA(CONNECTX_CRED_FILE);
-        g_connectXHasPassword = false;
-        return true;
-    }
-    const size_t len = strlen(password);
-    if (len == 0 || len > 127)
-        return false;
-    unsigned char data[128];
-    static const unsigned char key[16] = { 0x4F, 0x6D, 0x6E, 0x69, 0x33, 0x36, 0x30, 0x43,
-                                           0x58, 0x4B, 0x65, 0x79, 0x21, 0x37, 0x5A, 0x71 };
-    unsigned char check = 0;
-    for (size_t i = 0; i < len; ++i)
-    {
-        data[i] = (unsigned char)password[i] ^ key[i & 15];
-        check = (unsigned char)(check + (unsigned char)password[i]);
-    }
-    data[len] = check;
-    FILE *f = NULL;
-    if (fopen_s(&f, CONNECTX_CRED_FILE, "wb") != 0 || f == NULL)
-        return false;
-    bool ok = fwrite(data, 1, len + 1, f) == len + 1;
-    fclose(f);
-    SecureZeroMemory(data, sizeof(data));
-    if (!ok)
-        DeleteFileA(CONNECTX_CRED_FILE);
-    g_connectXHasPassword = ok;
-    return ok;
+    GetSettingsShort(CONNECTX_SERVER_KEY, config.server, sizeof(config.server));
+    GetSettingsShort(CONNECTX_SHARE_KEY, config.share, sizeof(config.share));
+    GetSettingsShort(CONNECTX_USER_KEY, config.user, sizeof(config.user));
+    ConnectXLibraryRoot(config.folder, sizeof(config.folder));
 }
 
-static void ConnectXRefreshCredentialState()
-{
-    g_connectXHasPassword = false;
-    FILE *f = NULL;
-    if (fopen_s(&f, CONNECTX_CRED_FILE, "rb") != 0 || f == NULL)
-        return;
-    unsigned char header[2];
-    const size_t got = fread(header, 1, sizeof(header), f);
-    fclose(f);
-    g_connectXHasPassword = got >= 2;
-}
-
-static bool LoadConnectXPassword(char *out, size_t capacity)
-{
-    if (!out || capacity == 0)
-        return false;
-    out[0] = '\0';
-    FILE *f = NULL;
-    if (fopen_s(&f, CONNECTX_CRED_FILE, "rb") != 0 || f == NULL)
-        return false;
-    unsigned char data[129];
-    const size_t got = fread(data, 1, sizeof(data), f);
-    fclose(f);
-    if (got < 2 || got > sizeof(data) || got - 1 >= capacity)
-        return false;
-    static const unsigned char key[16] = { 0x4F, 0x6D, 0x6E, 0x69, 0x33, 0x36, 0x30, 0x43,
-                                           0x58, 0x4B, 0x65, 0x79, 0x21, 0x37, 0x5A, 0x71 };
-    unsigned char check = 0;
-    for (size_t i = 0; i + 1 < got; ++i)
-    {
-        const unsigned char c = data[i] ^ key[i & 15];
-        out[i] = (char)c;
-        check = (unsigned char)(check + c);
-    }
-    out[got - 1] = '\0';
-    g_connectXHasPassword = got - 1 > 0;
-    return check == data[got - 1];
-}
+enum ConnectXField { CONNECTX_FIELD_SERVER, CONNECTX_FIELD_SHARE, CONNECTX_FIELD_FOLDER, CONNECTX_FIELD_USER, CONNECTX_FIELD_PASSWORD };
 
 static bool EditConnectXField(int field)
 {
-    char current[128] = "";
-    const char *title = NULL;
-    const char *help = NULL;
-    if (field == 0)
+    if (!g_pluginSettings.installed[OmniPlugins::PluginConnectX]) return false;
+    OmniPlugins::ConnectXConfig config;
+    ConnectXConfigFromSettings(config);
+    const char *key = 0, *title = 0, *help = 0;
+    char current[MAX_TEXT_LENGTH] = "";
+    switch (field)
     {
-        GetSettingsShort("connectx-server: ", current, sizeof(current));
-        title = "ConnectX PC address";
-        help = "Private IPv4 (192.168.x.x) or up to 15 character computer name. Leave blank to clear.";
-    }
-    else if (field == 1)
-    {
-        GetSettingsShort("connectx-share: ", current, sizeof(current));
-        title = "ConnectX share name";
-        help = "Shared folder name on the PC, not a path. Leave blank to clear.";
-    }
-    else if (field == 2)
-    {
-        GetSettingsShort("connectx-username: ", current, sizeof(current));
-        title = "ConnectX username";
-        help = "Windows account for the share (user or DOMAIN\\user). Leave blank to clear.";
-    }
-    else
-    {
+    case CONNECTX_FIELD_SERVER:
+        key = CONNECTX_SERVER_KEY; title = "ConnectX server";
+        help = "Private IPv4 or PC host name, e.g. 192.168.1.50 or ErrorPC.";
+        _snprintf(current, sizeof(current), "%s", config.server); break;
+    case CONNECTX_FIELD_SHARE:
+        key = CONNECTX_SHARE_KEY; title = "ConnectX share";
+        help = "One share name, e.g. XboxGames. Do not add slashes.";
+        _snprintf(current, sizeof(current), "%s", config.share); break;
+    case CONNECTX_FIELD_USER:
+        key = CONNECTX_USER_KEY; title = "ConnectX username";
+        help = "Share username. Saved in settings.txt.";
+        _snprintf(current, sizeof(current), "%s", config.user); break;
+    case CONNECTX_FIELD_FOLDER:
+        key = "connectx-library: "; title = "ConnectX game folder";
+        help = "Mounted share folder: ConX: or ConX:\\Games.";
+        _snprintf(current, sizeof(current), "%s", config.folder); break;
+    case CONNECTX_FIELD_PASSWORD:
         title = "ConnectX password";
-        help = "Windows account password. Leave blank to clear the saved password.";
+        help = "Used for this session only. Never saved or logged.";
+        break;
+    default: return false;
     }
-    WCHAR wide[128], wideTitle[64], wideHelp[192];
-    NarrowToWide(current, wide, 128);
+    current[sizeof(current) - 1] = '\0';
+    WCHAR wide[MAX_TEXT_LENGTH];
+    NarrowToWide(current, wide, MAX_TEXT_LENGTH);
+    WCHAR wideTitle[64], wideHelp[160];
     NarrowToWide(title, wideTitle, 64);
-    NarrowToWide(help, wideHelp, 192);
+    NarrowToWide(help, wideHelp, 160);
     std::string typed;
     if (OpenKeyboardToString(XUSER_INDEX_ANY, &typed, wideTitle, wideHelp, wide) != ERROR_SUCCESS)
         return false;
+    if (field == CONNECTX_FIELD_PASSWORD)
+    {
+        // Keep the password out of settings.txt and logs; empty clears it.
+        if (typed.size() >= sizeof(g_connectXPassword) || !OmniPlugins::ConnectXPasswordValid(typed.c_str()))
+        {
+            ShowMessageUI("Invalid password", "Use printable ASCII characters, 127 at most.", NULL);
+            return false;
+        }
+        strcpy(g_connectXPassword, typed.c_str());
+        return true;
+    }
     TrimInPlace(typed);
-    if (field == 0)
+    std::string reason;
+    switch (field)
     {
-        char normalized[64];
-        if (!typed.empty())
-        {
-            if (!OmniPlugins::NormalizeConnectXServer(typed.c_str(), normalized, sizeof(normalized)) ||
-                !OmniPlugins::ValidConnectXServer(normalized))
-            {
-                ShowMessageUI("Invalid PC address", OmniPlugins::ConnectXErrorText(OmniPlugins::CXErrorServerInvalid), NULL);
-                return false;
-            }
-        }
-        else normalized[0] = '\0';
-        if (!SetSettingsValue("connectx-server: ", normalized))
-        {
-            ShowMessageUI("Not saved", "Could not write settings.txt.", NULL);
-            return false;
-        }
-    }
-    else if (field == 1)
+    case CONNECTX_FIELD_SERVER:
+        if (!OmniPlugins::ConnectXServerValid(typed.c_str()))
+            reason = "Enter a private IPv4 address or PC host name, e.g. 192.168.1.50 or ErrorPC.";
+        break;
+    case CONNECTX_FIELD_SHARE:
+        if (!OmniPlugins::ConnectXShareValid(typed.c_str()))
+            reason = "Enter one share name without slashes, e.g. XboxGames.";
+        break;
+    case CONNECTX_FIELD_USER:
+        if (!OmniPlugins::ConnectXUserValid(typed.c_str()))
+            reason = "Enter a username without spaces, e.g. xbox.";
+        break;
+    case CONNECTX_FIELD_FOLDER:
     {
-        if (!typed.empty() && !OmniPlugins::ValidConnectXShare(typed.c_str()))
-        {
-            ShowMessageUI("Invalid share name", OmniPlugins::ConnectXErrorText(OmniPlugins::CXErrorShareInvalid), NULL);
-            return false;
-        }
-        if (!SetSettingsValue("connectx-share: ", typed.c_str()))
-        {
-            ShowMessageUI("Not saved", "Could not write settings.txt.", NULL);
-            return false;
-        }
+        for (size_t i = 0; i < typed.size(); ++i)
+            if (typed[i] == '/') typed[i] = '\\';
+        while (typed.size() > 5 && typed[typed.size() - 1] == '\\')
+            typed.erase(typed.size() - 1);
+        if (typed.empty()) typed = "ConX:";
+        if (typed.size() >= MAX_TEXT_LENGTH || !OmniPlugins::IsConnectXScanRoot(typed.c_str()))
+            reason = "Use ConX: or a folder such as ConX:\\Games.";
+        break;
     }
-    else if (field == 2)
+    default: break;
+    }
+    if (!reason.empty())
     {
-        if (!typed.empty() && !OmniPlugins::ValidConnectXUsername(typed.c_str()))
-        {
-            ShowMessageUI("Invalid username", OmniPlugins::ConnectXErrorText(OmniPlugins::CXErrorUsernameInvalid), NULL);
-            return false;
-        }
-        if (!SetSettingsValue("connectx-username: ", typed.c_str()))
-        {
-            ShowMessageUI("Not saved", "Could not write settings.txt.", NULL);
-            return false;
-        }
+        ShowMessageUI("Setting not saved", reason.c_str(), NULL);
+        return false;
     }
-    else
+    if (!SetSettingsValue(key, typed.c_str()))
     {
-        if (!typed.empty() && !OmniPlugins::ValidConnectXPassword(typed.c_str()))
-        {
-            ShowMessageUI("Invalid password", OmniPlugins::ConnectXErrorText(OmniPlugins::CXErrorPasswordInvalid), NULL);
-            return false;
-        }
-        if (!SaveConnectXPassword(typed.c_str()))
-            ShowMessageUI("Password not saved", "Could not write the ConnectX credential file.", NULL);
+        ShowMessageUI("Not saved", "Could not write settings.txt.", NULL);
+        return false;
     }
+    ApplyPluginSettings();
     return true;
 }
 
+// Calls the marked native seam in plugins/connectx/ConnectXMount.h. No XDK
+// call is made until the verified interface answers in docs/dev/XDK-QUESTIONS.md.
+static bool TryConnectXMount()
+{
+    if (!g_allowCommunityPlugins && g_pluginSettings.community[OmniPlugins::PluginConnectX])
+        return false;
+    if (!g_pluginSettings.installed[OmniPlugins::PluginConnectX] ||
+        !g_pluginSettings.enabled[OmniPlugins::PluginConnectX])
+    {
+        ShowMessageUI("ConnectX is off", "Install and enable Network games (ConnectX) first.", NULL);
+        return false;
+    }
+    OmniPlugins::ConnectXConfig config;
+    ConnectXConfigFromSettings(config);
+    char reason[160];
+    if (!OmniPlugins::ConnectXConfigValid(config, g_connectXPassword, reason, sizeof(reason)))
+    {
+        ShowMessageUI("ConnectX is not ready", reason, NULL);
+        return false;
+    }
+    const OmniPlugins::ConnectXMountReport report =
+        OmniPlugins::ConnectXConnect(config, g_connectXPassword);
+    dprintf("[plugins] connectx connect: result %d - %s\n", (int)report.result, report.message);
+    LogFlush();
+    ShowMessageUI("ConnectX", report.message, NULL);
+    return report.result == OmniPlugins::ConnectXMountOk;
+}
+
+static void TryDisconnectXMount()
+{
+    OmniPlugins::ConnectXConfig config;
+    ConnectXConfigFromSettings(config);
+    const OmniPlugins::ConnectXMountReport report = OmniPlugins::ConnectXDisconnect(config);
+    dprintf("[plugins] connectx disconnect: result %d - %s\n", (int)report.result, report.message);
+    LogFlush();
+    ShowMessageUI("ConnectX", report.message, NULL);
+}
+
+// Clear credentials: wipe the session password and remove the saved username.
 static void ClearConnectXCredentials()
 {
-    SaveConnectXPassword("");
-    SetSettingsValue("connectx-username: ", "");
-    ConnectXRefreshCredentialState();
-    ShowMessageUI("ConnectX credentials cleared", "Saved username and password were removed. Server and share were kept.", NULL);
-}
-
-static void RunConnectXConnect(bool testOnly)
-{
-    char server[64], share[128], user[96], password[128];
-    GetSettingsShort("connectx-server: ", server, sizeof(server));
-    GetSettingsShort("connectx-share: ", share, sizeof(share));
-    GetSettingsShort("connectx-username: ", user, sizeof(user));
-    password[0] = '\0';
-    LoadConnectXPassword(password, sizeof(password));
-    const OmniPlugins::ConnectXError error =
-        OmniPlugins::ValidateConnectXConnection(server, share, user, password);
-    if (error != OmniPlugins::CXErrorNone)
-    {
-        SecureZeroMemory(password, sizeof(password));
-        ShowMessageUI("ConnectX", OmniPlugins::ConnectXErrorText(error), NULL);
-        return;
-    }
-    if (ConnectXConnectionState() == OmniPlugins::ConnectXConnecting)
-    {
-        SecureZeroMemory(password, sizeof(password));
-        ShowMessageUI("ConnectX", OmniPlugins::ConnectXErrorText(OmniPlugins::CXErrorBusy), NULL);
-        return;
-    }
-    // The password was validated here and is deliberately not passed on or
-    // kept: no verified native API can accept it yet.
-    SecureZeroMemory(password, sizeof(password));
-    ConnectXBeginConnect(server, share, user, testOnly);
-}
-
-static void ShowConnectXDetails()
-{
-    const char *message = ConnectXConnectionMessage();
-    if (!message || !*message)
-        message = "No ConnectX connection attempt yet.";
-    ShowMessageUI("ConnectX connection", message, NULL);
+    SecureZeroMemory(g_connectXPassword, sizeof(g_connectXPassword));
+    SetSettingsValue(CONNECTX_USER_KEY, "");
+    ApplyPluginSettings();
+    dprintf("[plugins] connectx credentials cleared\n");
+    ShowMessageUI("ConnectX credentials cleared",
+                  "The session password was cleared and the saved username was removed.", NULL);
 }
 
 // All changes are local settings writes; never call a driver loader,
 // updater, downloader, or boot configuration writer from this catalog.
-static bool ChangeBuiltInPlugin(int index, OmniPlugins::PluginAction action)
+static bool ChangeBuiltInPlugin(int index, OmniPlugins::PluginAction action, const char *version = 0)
 {
     if (!OmniPlugins::ValidPluginIndex(index)) return false;
     if (!g_allowCommunityPlugins && (action==OmniPlugins::InstallCommunityPlugin ||
+        action==OmniPlugins::UpdatePlugin ||
         (action==OmniPlugins::EnablePlugin && g_pluginSettings.community[index])))
     {
         ShowMessageUI("Community sources are off","Enable community sources before enabling this registration.",NULL);
         return false;
     }
+    if (action == OmniPlugins::UpdatePlugin && !version)
+    {
+        char offered[OmniPlugins::PluginVersionCapacity];
+        if (!CommunityOfferFor(index, offered, sizeof(offered), 0))
+        {
+            ShowMessageUI("No update", "No ready source offers this plugin.", NULL);
+            return false;
+        }
+        version = offered;
+    }
     OmniPlugins::PluginState next = g_pluginSettings;
-    if (!OmniPlugins::ApplyPluginAction(next, index, action, WritePluginSettingToFile, g_allowCommunityPlugins))
+    if (!OmniPlugins::ApplyPluginAction(next, index, action, WritePluginSettingToFile,
+                                        g_allowCommunityPlugins, version))
     {
         ShowMessageUI("Plugin change not saved", "The requested change could not be written to settings.txt.", NULL);
         return false;
@@ -4858,12 +4881,14 @@ static bool ChangeBuiltInPlugin(int index, OmniPlugins::PluginAction action)
     ApplyPluginSettings();
     if (g_pluginSettings.installed[index] != next.installed[index] ||
         g_pluginSettings.enabled[index] != next.enabled[index] ||
-        g_pluginSettings.community[index] != next.community[index])
+        g_pluginSettings.community[index] != next.community[index] ||
+        strcmp(g_pluginSettings.version[index], next.version[index]) != 0)
     {
         ShowMessageUI("Plugin change not saved", "settings.txt did not keep the new state.", NULL);
         return false;
     }
-    dprintf("[plugins] %s: %s\n", OmniPlugins::BuiltInPlugins()[index].id,
+    dprintf("[plugins] %s v%s: %s\n", OmniPlugins::BuiltInPlugins()[index].id,
+        next.version[index],
         !next.installed[index] ? "not installed" : next.enabled[index] ? "enabled" : "installed, off");
     return true;
 }
@@ -8359,17 +8384,17 @@ enum SettingsRow
     SETTINGS_ROW_PLUGIN_TOGGLE,
     SETTINGS_ROW_PLUGIN_DIAGNOSTIC,
     SETTINGS_ROW_PLUGIN_CONFIGURE,
+    SETTINGS_ROW_PLUGIN_INSTALL,
+    SETTINGS_ROW_PLUGIN_REMOVE,
+    SETTINGS_ROW_PLUGIN_UPDATE,
     SETTINGS_ROW_CONNECTX_SERVER,
     SETTINGS_ROW_CONNECTX_SHARE,
+    SETTINGS_ROW_CONNECTX_FOLDER,
     SETTINGS_ROW_CONNECTX_USER,
     SETTINGS_ROW_CONNECTX_PASSWORD,
     SETTINGS_ROW_CONNECTX_CLEAR,
     SETTINGS_ROW_CONNECTX_CONNECT,
-    SETTINGS_ROW_CONNECTX_TEST,
     SETTINGS_ROW_CONNECTX_DISCONNECT,
-    SETTINGS_ROW_CONNECTX_DETAILS,
-    SETTINGS_ROW_PLUGIN_INSTALL,
-    SETTINGS_ROW_PLUGIN_REMOVE,
     SETTINGS_ROW_SOURCE_TOGGLE,
     SETTINGS_ROW_SOURCE_EDIT,
     SETTINGS_ROW_SOURCE_REFRESH,
@@ -19602,13 +19627,25 @@ static void BuildSettingsPage(SettingsPage &page, const Library &lib, const char
     if (page.section == SETTINGS_SECTION_PLUGINS)
     {
         AddSettingsRow(page, SETTINGS_VIEW_HEADING, "Plugin sources");
-        AddSettingsRow(page, SETTINGS_VIEW_LINE, "Official verified source").status =
-            *kOfficialPluginCatalog ? kOfficialPluginCatalog : "Not configured";
         SettingsRowView &community=AddSettingsRow(page, SETTINGS_VIEW_LINE,"Allow community sources");
         community.help="Experimental: public unverified catalogs. Only matching supported providers can be installed.";
         AddSettingsControl(page,SETTINGS_CONTROL_CHECK,NULL,SETTINGS_ROW_SOURCE_TOGGLE,community.help);
         community.controls[0].on=g_allowCommunityPlugins;
         EnsureCommunitySources();
+        // Opening Settings retries saved sources that are idle or failed and
+        // are not already fetching, so a temporary network error cannot stay
+        // failed forever.
+        if (g_allowCommunityPlugins)
+            for (int slot=0;slot<OmniPlugins::CommunitySourceCount;++slot)
+            {
+                bool retry=false;
+                EnterCriticalSection(&g_communityLock);
+                retry=g_communitySources[slot].url[0] && !g_communitySources[slot].running &&
+                    (g_communitySources[slot].state==SOURCE_IDLE ||
+                     g_communitySources[slot].state==SOURCE_ERROR);
+                LeaveCriticalSection(&g_communityLock);
+                if (retry) RefreshCommunitySource(slot);
+            }
         CommunitySource sources[OmniPlugins::CommunitySourceCount];
         EnterCriticalSection(&g_communityLock);
         for(int slot=0;slot<OmniPlugins::CommunitySourceCount;++slot)
@@ -19627,21 +19664,24 @@ static void BuildSettingsPage(SettingsPage &page, const Library &lib, const char
                 SettingsRowView &row=AddSettingsRow(page,SETTINGS_VIEW_LINE,sourceNames[slot]);
                 page.args[page.count-1]=slot;
                 const char *state=src.running ? "Fetching" : src.state==SOURCE_READY ? "Ready" :
-                    src.state==SOURCE_ERROR ? "Failed / invalid catalog" : "Not fetched";
+                    src.state==SOURCE_ERROR ? "Failed" : "Not fetched";
                 const char *shortUrl=src.url[0] ? src.url+strlen("https://raw.githubusercontent.com/") : "Not set";
                 if(src.state==SOURCE_READY && !src.running)
-                    _snprintf(sourceStatus[slot],sizeof(sourceStatus[slot]),"%.66s / %d compatible",
+                    _snprintf(sourceStatus[slot],sizeof(sourceStatus[slot]),"%.52s / %d compatible",
                         shortUrl,src.offers.count);
+                else if(src.state==SOURCE_ERROR && !src.running && src.error[0])
+                    _snprintf(sourceStatus[slot],sizeof(sourceStatus[slot]),"%.40s / Failed: %s",
+                        shortUrl,src.error);
                 else
-                    _snprintf(sourceStatus[slot],sizeof(sourceStatus[slot]),"%.66s / %s",shortUrl,state);
+                    _snprintf(sourceStatus[slot],sizeof(sourceStatus[slot]),"%.52s / %s",shortUrl,state);
                 sourceStatus[slot][sizeof(sourceStatus[slot])-1]='\0';
                 row.status=sourceStatus[slot];
                 AddSettingsControl(page,SETTINGS_CONTROL_BUTTON,src.url[0] ? "Edit" : "Add",
-                    SETTINGS_ROW_SOURCE_EDIT,"Public GitHub repository or raw HTTPS catalog URL.");
+                    SETTINGS_ROW_SOURCE_EDIT,"owner/repository, e.g. kidseib/o360p, or a public GitHub catalog link.");
                 if(src.url[0])
                 {
                     if(!src.running) AddSettingsControl(page,SETTINGS_CONTROL_BUTTON,"Refresh",
-                        SETTINGS_ROW_SOURCE_REFRESH,"Fetch and validate the catalog.");
+                        SETTINGS_ROW_SOURCE_REFRESH,"Fetch and validate the catalog again.");
                     AddSettingsControl(page,SETTINGS_CONTROL_BUTTON,"Remove",SETTINGS_ROW_SOURCE_REMOVE,
                         "Forget this source and its offers; installed registrations remain.");
                 }
@@ -19667,25 +19707,17 @@ static void BuildSettingsPage(SettingsPage &page, const Library &lib, const char
         for (int i = 0; i < OmniPlugins::BuiltinPluginCount; ++i)
         {
             const OmniPlugins::PluginDescriptor &p = plugins[i];
-            if (!OmniPlugins::ValidPluginIndex(i) ||
-                (!g_pluginSettings.installed[i] && !OmniPlugins::LocalPluginOffer(i))) continue;
+            if (!OmniPlugins::ValidPluginIndex(i) || !g_pluginSettings.installed[i]) continue;
             anyInstalled = true;
             SettingsRowView &row = AddSettingsRow(page, SETTINGS_VIEW_LINE, p.name);
             page.args[page.count - 1] = i;
             row.help = p.description;
             static char catalogStatus[OmniPlugins::BuiltinPluginCount][64];
             _snprintf(catalogStatus[i], sizeof(catalogStatus[i]), "v%s / %s",
-                OmniPlugins::BundledPluginCatalog()[i].version,
-                !g_pluginSettings.installed[i] ? "Not installed" :
+                g_pluginSettings.version[i],
                 g_pluginSettings.enabled[i] ? "Enabled" : "Installed / off");
             catalogStatus[i][sizeof(catalogStatus[i])-1] = '\0';
             row.status = catalogStatus[i];
-            if (!g_pluginSettings.installed[i])
-            {
-                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Install", SETTINGS_ROW_PLUGIN_INSTALL,
-                    "Register this optional local plugin. It stays off until you enable it.");
-                continue;
-            }
             if (!g_pluginSettings.community[i] || g_allowCommunityPlugins)
                 AddSettingsControl(page, SETTINGS_CONTROL_BUTTON,
                     g_pluginSettings.enabled[i] ? "Disable" : "Enable", SETTINGS_ROW_PLUGIN_TOGGLE,
@@ -19695,6 +19727,18 @@ static void BuildSettingsPage(SettingsPage &page, const Library &lib, const char
                     "Unregister this plugin. Your files, driver and settings are left alone.");
             if(g_pluginSettings.community[i] && !g_pluginSettings.enabled[i])
                 row.status = g_allowCommunityPlugins ? "Community installed / off" : "Community sources off";
+            char offered[OmniPlugins::PluginVersionCapacity];
+            if (g_allowCommunityPlugins &&
+                CommunityOfferFor(i, offered, sizeof(offered), 0) &&
+                OmniPlugins::ComparePluginVersions(offered, g_pluginSettings.version[i]) > 0)
+            {
+                static char updateStatus[OmniPlugins::BuiltinPluginCount][64];
+                _snprintf(updateStatus[i], sizeof(updateStatus[i]), "Update available: v%s", offered);
+                updateStatus[i][sizeof(updateStatus[i])-1] = '\0';
+                row.status = updateStatus[i];
+                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Update", SETTINGS_ROW_PLUGIN_UPDATE,
+                    "Register the newer catalog version. Code still comes from this Omni360 build.");
+            }
             if (g_pluginSettings.enabled[i] && p.diagnostic)
                 AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Run test", SETTINGS_ROW_PLUGIN_DIAGNOSTIC, p.description);
             if (g_pluginSettings.enabled[i] && i == OmniPlugins::PluginNetIso)
@@ -19715,7 +19759,7 @@ static void BuildSettingsPage(SettingsPage &page, const Library &lib, const char
             }
             if (g_pluginSettings.enabled[i] && i == OmniPlugins::PluginConnectX)
             {
-                static char connectStatus[MAX_TEXT_LENGTH + 32];
+                static char connectStatus[MAX_TEXT_LENGTH + 48];
                 char root[MAX_TEXT_LENGTH];
                 ConnectXLibraryRoot(root, sizeof(root));
                 const int state = ConnectXProbeState();
@@ -19723,71 +19767,46 @@ static void BuildSettingsPage(SettingsPage &page, const Library &lib, const char
                           state == 0 ? "Not mounted / offline" : "Checking");
                 connectStatus[sizeof(connectStatus) - 1] = '\0';
                 row.status = connectStatus;
-                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Folder", SETTINGS_ROW_PLUGIN_CONFIGURE,
-                                   "Scan an existing ConX: mount; this does not install the driver.");
-
-                // Complete in-Omni connection section. Credentials are owned by
-                // Omni; Aurora and launch.ini are never read for these values.
-                AddSettingsRow(page, SETTINGS_VIEW_HEADING, "ConnectX connection");
-                static char serverStatus[96], shareStatus[96], userStatus[96], passwordStatus[32];
-                static char stateStatus[32], resultStatus[192];
-                char server[64], share[128], user[96];
-                GetSettingsShort("connectx-server: ", server, sizeof(server));
-                GetSettingsShort("connectx-share: ", share, sizeof(share));
-                GetSettingsShort("connectx-username: ", user, sizeof(user));
-                _snprintf(serverStatus, sizeof(serverStatus), "%s", server[0] ? server : "Not set");
-                _snprintf(shareStatus, sizeof(shareStatus), "%s", share[0] ? share : "Not set");
-                _snprintf(userStatus, sizeof(userStatus), "%s", user[0] ? user : "Not set");
-                _snprintf(passwordStatus, sizeof(passwordStatus), "%s",
-                          g_connectXHasPassword ? "Saved (hidden)" : "Not set");
-                serverStatus[sizeof(serverStatus) - 1] = '\0';
-                shareStatus[sizeof(shareStatus) - 1] = '\0';
-                userStatus[sizeof(userStatus) - 1] = '\0';
-                passwordStatus[sizeof(passwordStatus) - 1] = '\0';
-
-                SettingsRowView &serverRow = AddSettingsRow(page, SETTINGS_VIEW_LINE, "PC address");
-                serverRow.status = serverStatus;
-                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Edit", SETTINGS_ROW_CONNECTX_SERVER,
-                                   "Windows 11 PC IPv4 address or computer name.");
-                SettingsRowView &shareRow = AddSettingsRow(page, SETTINGS_VIEW_LINE, "Share name");
-                shareRow.status = shareStatus;
-                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Edit", SETTINGS_ROW_CONNECTX_SHARE,
-                                   "Shared folder name on the Windows PC.");
-                SettingsRowView &userRow = AddSettingsRow(page, SETTINGS_VIEW_LINE, "Username");
-                userRow.status = userStatus;
-                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Edit", SETTINGS_ROW_CONNECTX_USER,
-                                   "Windows account name for the share. Optional.");
-                SettingsRowView &passwordRow = AddSettingsRow(page, SETTINGS_VIEW_LINE, "Password");
-                passwordRow.status = passwordStatus;
-                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Edit", SETTINGS_ROW_CONNECTX_PASSWORD,
-                                   "Saved masked on the console; never shown or logged.");
-                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Clear", SETTINGS_ROW_CONNECTX_CLEAR,
-                                   "Remove the saved username and password. Server and share stay.");
-
-                const int connState = ConnectXConnectionState();
-                _snprintf(stateStatus, sizeof(stateStatus), "%s", OmniPlugins::ConnectXStateText(connState));
-                stateStatus[sizeof(stateStatus) - 1] = '\0';
-                const char *message = ConnectXConnectionMessage();
-                _snprintf(resultStatus, sizeof(resultStatus), "%s",
-                          (message && *message) ? message : "No connection attempt yet.");
-                resultStatus[sizeof(resultStatus) - 1] = '\0';
-                SettingsRowView &connRow = AddSettingsRow(page, SETTINGS_VIEW_LINE, "Connection");
-                connRow.status = stateStatus;
                 AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Connect", SETTINGS_ROW_CONNECTX_CONNECT,
-                                   "Validate settings, check the PC on TCP 445 and mount ConX: when the native API allows it.");
-                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Test", SETTINGS_ROW_CONNECTX_TEST,
-                                   "Validate settings and test whether the PC answers on SMB port 445 and ConX: is readable.");
+                                   "Uses the config below. Native mount is not verified in this build.");
                 AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Disconnect", SETTINGS_ROW_CONNECTX_DISCONNECT,
-                                   "Cancel a connection attempt and reset the connection state.");
-                SettingsRowView &resultRow = AddSettingsRow(page, SETTINGS_VIEW_LINE, "Last result");
-                resultRow.status = resultStatus;
-                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Details", SETTINGS_ROW_CONNECTX_DETAILS,
-                                   "Show the full ConnectX status or error message.");
+                                   "Never closes a mount owned by another app.");
+
+                OmniPlugins::ConnectXConfig cx;
+                ConnectXConfigFromSettings(cx);
+                static char cxServer[96], cxShare[96], cxFolder[MAX_TEXT_LENGTH + 16], cxUser[96], cxPass[64];
+                _snprintf(cxServer, sizeof(cxServer), "Server: %s", cx.server[0] ? cx.server : "Not set");
+                _snprintf(cxShare, sizeof(cxShare), "Share: %s", cx.share[0] ? cx.share : "Not set");
+                _snprintf(cxFolder, sizeof(cxFolder), "Folder: %s", cx.folder);
+                _snprintf(cxUser, sizeof(cxUser), "Username: %s", cx.user[0] ? cx.user : "Not set");
+                _snprintf(cxPass, sizeof(cxPass), "Password: %s", g_connectXPassword[0] ?
+                    "Set (this session only)" : "Not set");
+                cxServer[sizeof(cxServer)-1] = cxShare[sizeof(cxShare)-1] = cxUser[sizeof(cxUser)-1] = cxPass[sizeof(cxPass)-1] = '\0';
+                cxFolder[sizeof(cxFolder)-1] = '\0';
+                AddSettingsRow(page, SETTINGS_VIEW_LINE, cxServer);
+                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Edit", SETTINGS_ROW_CONNECTX_SERVER,
+                    "Private IPv4 or PC host name, e.g. 192.168.1.50 or ErrorPC.");
+                AddSettingsRow(page, SETTINGS_VIEW_LINE, cxShare);
+                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Edit", SETTINGS_ROW_CONNECTX_SHARE,
+                    "One share name, e.g. XboxGames.");
+                AddSettingsRow(page, SETTINGS_VIEW_LINE, cxFolder);
+                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Edit", SETTINGS_ROW_CONNECTX_FOLDER,
+                    "Mounted folder: ConX: or ConX:\\Games.");
+                AddSettingsRow(page, SETTINGS_VIEW_LINE, cxUser);
+                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Edit", SETTINGS_ROW_CONNECTX_USER,
+                    "Share username, saved in settings.txt.");
+                AddSettingsRow(page, SETTINGS_VIEW_LINE, cxPass);
+                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Set", SETTINGS_ROW_CONNECTX_PASSWORD,
+                    "Session only; never saved to settings.txt or logs.");
+                AddSettingsControl(page, SETTINGS_CONTROL_BUTTON, "Clear", SETTINGS_ROW_CONNECTX_CLEAR,
+                    "Clear the session password and saved username.");
+                AddSettingsRow(page, SETTINGS_VIEW_LINE, "Native mount").status =
+                    "Not available in this build";
             }
         }
         if (!anyInstalled)
             AddSettingsRow(page, SETTINGS_VIEW_LINE, "No plugins installed").status =
-                "Add a community source to discover plugins.";
+                "Enable community sources and add a source to discover plugins.";
     }
 
     if (page.section == SETTINGS_SECTION_ABOUT)
@@ -20178,9 +20197,15 @@ static SettingsOutcome RunSettingsRow(SettingsRow row, int arg, Library &lib, ch
         if(!SaveCommunitySource(arg,"")) ShowMessageUI("Not saved","Could not remove source.",NULL);
         break;
     case SETTINGS_ROW_SOURCE_INSTALL:
-        if(arg>=0 && CommunityOfferHere(arg/OmniPlugins::BuiltinPluginCount,arg%OmniPlugins::BuiltinPluginCount))
-            ChangeBuiltInPlugin(arg%OmniPlugins::BuiltinPluginCount,OmniPlugins::InstallCommunityPlugin);
+    {
+        const int slot = arg / OmniPlugins::BuiltinPluginCount;
+        const int plugin = arg % OmniPlugins::BuiltinPluginCount;
+        char offered[OmniPlugins::PluginVersionCapacity];
+        if (arg >= 0 && CommunityOfferHere(slot, plugin) &&
+            CommunityOfferVersionForSlot(slot, plugin, offered, sizeof(offered)))
+            ChangeBuiltInPlugin(plugin, OmniPlugins::InstallCommunityPlugin, offered);
         break;
+    }
     case SETTINGS_ROW_PLUGIN_INSTALL:
         ChangeBuiltInPlugin(arg, OmniPlugins::InstallPlugin);
         break;
@@ -20189,6 +20214,18 @@ static SettingsOutcome RunSettingsRow(SettingsRow row, int arg, Library &lib, ch
             (arg == OmniPlugins::PluginNetIso || arg == OmniPlugins::PluginConnectX))
             outcome.rescanLibrary = true;
         break;
+    case SETTINGS_ROW_PLUGIN_UPDATE:
+        ChangeBuiltInPlugin(arg, OmniPlugins::UpdatePlugin);
+        break;
+    case SETTINGS_ROW_CONNECTX_SERVER: EditConnectXField(CONNECTX_FIELD_SERVER); break;
+    case SETTINGS_ROW_CONNECTX_SHARE:  EditConnectXField(CONNECTX_FIELD_SHARE); break;
+    case SETTINGS_ROW_CONNECTX_FOLDER: if (EditConnectXField(CONNECTX_FIELD_FOLDER)) outcome.rescanLibrary = true; break;
+    case SETTINGS_ROW_CONNECTX_USER:   EditConnectXField(CONNECTX_FIELD_USER); break;
+    case SETTINGS_ROW_CONNECTX_PASSWORD: EditConnectXField(CONNECTX_FIELD_PASSWORD); break;
+    case SETTINGS_ROW_CONNECTX_CONNECT:
+        if (TryConnectXMount()) outcome.rescanLibrary = true;
+        break;
+    case SETTINGS_ROW_CONNECTX_DISCONNECT: TryDisconnectXMount(); break;
     case SETTINGS_ROW_PLUGIN_TOGGLE:
         if (OmniPlugins::ValidPluginIndex(arg) &&
             ChangeBuiltInPlugin(arg, g_pluginSettings.enabled[arg] ? OmniPlugins::DisablePlugin : OmniPlugins::EnablePlugin) &&
@@ -20196,18 +20233,9 @@ static SettingsOutcome RunSettingsRow(SettingsRow row, int arg, Library &lib, ch
             outcome.rescanLibrary = true;
         break;
     case SETTINGS_ROW_PLUGIN_CONFIGURE:
-        if (ConfigureNetworkProvider(arg) && arg == OmniPlugins::PluginConnectX)
+        if (ConfigureNetworkProvider(arg) && arg == OmniPlugins::PluginNetIso)
             outcome.rescanLibrary = true;
         break;
-    case SETTINGS_ROW_CONNECTX_SERVER: EditConnectXField(0); break;
-    case SETTINGS_ROW_CONNECTX_SHARE: EditConnectXField(1); break;
-    case SETTINGS_ROW_CONNECTX_USER: EditConnectXField(2); break;
-    case SETTINGS_ROW_CONNECTX_PASSWORD: EditConnectXField(3); break;
-    case SETTINGS_ROW_CONNECTX_CLEAR: ClearConnectXCredentials(); break;
-    case SETTINGS_ROW_CONNECTX_CONNECT: RunConnectXConnect(false); break;
-    case SETTINGS_ROW_CONNECTX_TEST: RunConnectXConnect(true); break;
-    case SETTINGS_ROW_CONNECTX_DISCONNECT: ConnectXDisconnect(); break;
-    case SETTINGS_ROW_CONNECTX_DETAILS: ShowConnectXDetails(); break;
     case SETTINGS_ROW_PLUGIN_DIAGNOSTIC: RunBuiltInPluginTest(arg); break;
     case SETTINGS_ROW_GAMES_FOLDER: ChangeGamesFolder(lib, gamesPath, gamesPathSize, outcome); break;
     case SETTINGS_ROW_ADDONS_DRIVE: ChangeAddOnsDrive(lib, gamesPath, outcome); break;

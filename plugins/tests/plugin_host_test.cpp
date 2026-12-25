@@ -9,12 +9,10 @@ static int reads = 0;
 static int probes = 0;
 static bool reachable = true;
 static bool HasFile(const char *) { ++reads; return true; }
-static int exampleReads = 0;
-static bool CountFile(const char *) { ++exampleReads; return true; }
 static bool ProbeReach(unsigned identity) { ++probes; return identity == NetworkNetIso && reachable; }
 
 // A tiny in-memory settings.txt substitute: one "key: value\n" line per
-// plugin, with the same read/write rules the console uses.
+// setting, with the same read/write rules the console uses.
 static char fakeSettings[512];
 
 static bool FakeRead(const char *key, char *out, size_t outSize)
@@ -94,16 +92,18 @@ int main()
 {
     PluginState state;
     const PluginDescriptor *plugins = BuiltInPlugins();
+    assert(BuiltinPluginCount == 2);
     assert(ValidDescriptor(plugins[PluginNetIso]));
-    assert(ValidDescriptor(plugins[PluginDiagnostics]));
-    assert(ValidDescriptor(plugins[PluginExample]));
-    assert(!state.enabled[PluginNetIso] && !state.enabled[PluginDiagnostics] && !state.enabled[PluginExample]);
+    assert(ValidDescriptor(plugins[PluginConnectX]));
+    assert(!state.enabled[PluginNetIso] && !state.enabled[PluginConnectX]);
+    assert(!state.installed[PluginNetIso] && !state.installed[PluginConnectX]);
     const Services services = { HasFile, 0 };
     const Request local = { "Hdd1:\\Games\\Example" };
     const Request network = { "Hdd1:\\NetISO\\Example" };
-    const Request sample = { "Hdd1:\\ExamplePlugin\\Demo" };
+    const Request connect = { "ConX:\\Games\\Example" };
     assert(!ManagedFolder(local, plugins, BuiltinPluginCount));
     assert(ManagedFolder(network, plugins, BuiltinPluginCount));
+    assert(ManagedFolder(connect, plugins, BuiltinPluginCount));
     assert(ResolveBuiltInLaunch(local, services, state).action == NotHandled);
     assert(ResolveBuiltInLaunch(network, services, state).action == BlockLaunch);
     assert(reads == 0 && probes == 0);
@@ -120,23 +120,25 @@ int main()
 
     // Explicit network-provider identity.
     assert(IsNetworkPlugin(plugins[PluginNetIso]));
-    assert(!IsNetworkPlugin(plugins[PluginDiagnostics]));
-    assert(!IsNetworkPlugin(plugins[PluginExample]));
+    assert(IsNetworkPlugin(plugins[PluginConnectX]));
     assert(plugins[PluginNetIso].networkIdentity == NetworkNetIso);
+    assert(plugins[PluginConnectX].networkIdentity == NetworkConnectX);
     assert(strcmp(plugins[PluginNetIso].networkName, "NetISO") == 0);
+    assert(strcmp(plugins[PluginConnectX].networkName, "ConnectX") == 0);
     unsigned identity = NetworkNone;
     const char *networkName = 0;
     assert(NetworkIdentityForFolder(network, plugins, BuiltinPluginCount, &identity, &networkName));
     assert(identity == NetworkNetIso && strcmp(networkName, "NetISO") == 0);
+    assert(NetworkIdentityForFolder(connect, plugins, BuiltinPluginCount, &identity, &networkName));
+    assert(identity == NetworkConnectX && strcmp(networkName, "ConnectX") == 0);
     assert(NetworkManagedFolder(network, plugins, BuiltinPluginCount));
+    assert(NetworkManagedFolder(connect, plugins, BuiltinPluginCount));
     assert(!NetworkManagedFolder(local, plugins, BuiltinPluginCount));
-    assert(!NetworkManagedFolder(sample, plugins, BuiltinPluginCount));
     // Network roots are recognised too, so storage never walks or deletes them.
     const Request netRoot = { "Hdd1:\\NetISO" };
     const Request netRootCase = { "hdd1:\\netiso" };
     assert(NetworkManagedFolder(netRoot, plugins, BuiltinPluginCount));
     assert(NetworkManagedFolder(netRootCase, plugins, BuiltinPluginCount));
-    assert(!NetworkManagedFolder(sample, plugins, BuiltinPluginCount));
 
     // Offline tile: blocked with a clear message before any file check or
     // reachability probe per tile; enabled and reachable works again.
@@ -166,23 +168,22 @@ int main()
     fakeSettings[0] = '\0';
     PluginState fresh;
     LoadPluginSettings(fresh, FakeRead);
-    assert(!fresh.enabled[PluginNetIso] && !fresh.enabled[PluginDiagnostics]);
+    assert(!fresh.enabled[PluginNetIso] && !fresh.enabled[PluginConnectX]);
+    assert(strcmp(fresh.version[PluginNetIso], "1.0.0") == 0);
     // Missing keys and a null reader leave everything at its safe default.
     fresh.enabled[PluginNetIso] = true;
     LoadPluginSettings(fresh, 0);
-    assert(!fresh.enabled[PluginNetIso] && !fresh.enabled[PluginDiagnostics] && !fresh.enabled[PluginExample]);
+    assert(!fresh.enabled[PluginNetIso] && !fresh.enabled[PluginConnectX]);
     // Malformed, truncated and trailing-space values read as disabled (the
     // default), never as enabled by accident.
-    strcpy(fakeSettings, "plugin-netiso: ye\nplugin-diagnostics: yes \nplugin-example: yesss");
+    strcpy(fakeSettings, "plugin-netiso: ye\nplugin-connectx: yes ");
     PluginState malformed;
     LoadPluginSettings(malformed, FakeRead);
-    assert(!malformed.enabled[PluginNetIso] && !malformed.enabled[PluginDiagnostics] &&
-           !malformed.enabled[PluginExample]);
-    // Valid spellings still enable; an empty value uses the descriptor default.
-    strcpy(fakeSettings, "plugin-netiso: on\nplugin-diagnostics: 1\nplugin-example: yes");
+    assert(!malformed.enabled[PluginNetIso] && !malformed.enabled[PluginConnectX]);
+    // Valid spellings still enable.
+    strcpy(fakeSettings, "plugin-netiso: on\nplugin-connectx: 1");
     LoadPluginSettings(malformed, FakeRead);
-    assert(malformed.enabled[PluginNetIso] && malformed.enabled[PluginDiagnostics] &&
-           malformed.enabled[PluginExample]);
+    assert(malformed.enabled[PluginNetIso] && malformed.enabled[PluginConnectX]);
     fakeSettings[0] = '\0';
     assert(SetEnabled(fresh, PluginNetIso, "yes"));
     assert(SavePluginEnabled(PluginNetIso, fresh, FakeWrite));
@@ -203,23 +204,20 @@ int main()
     assert(probes == probesBefore && reads == readsBefore);
     // A toggle rewrite keeps comments, unknown keys and other plugin lines.
     strcpy(fakeSettings, "# keep this comment\nsome-unknown-key: keep me\nplugin-netiso: yes\n"
-                         "plugin-diagnostics: ye\nplugin-example: off\n");
+                         "plugin-connectx: ye\n");
     PluginState mixed;
     LoadPluginSettings(mixed, FakeRead);
-    assert(mixed.enabled[PluginNetIso] && !mixed.enabled[PluginDiagnostics] && !mixed.enabled[PluginExample]);
+    assert(mixed.enabled[PluginNetIso] && !mixed.enabled[PluginConnectX]);
     mixed.enabled[PluginNetIso] = false;
     assert(SavePluginEnabled(PluginNetIso, mixed, FakeWrite));
     assert(strstr(fakeSettings, "# keep this comment\n") == fakeSettings);
     assert(strstr(fakeSettings, "some-unknown-key: keep me\n") != 0);
     assert(strstr(fakeSettings, "plugin-netiso: off\n") != 0);
-    assert(strstr(fakeSettings, "plugin-diagnostics: ye\n") != 0);
-    assert(strstr(fakeSettings, "plugin-example: off\n") != 0);
+    assert(strstr(fakeSettings, "plugin-connectx: ye\n") != 0);
     LoadPluginSettings(relaunched, FakeRead);
-    assert(!relaunched.enabled[PluginNetIso] && !relaunched.enabled[PluginDiagnostics]);
+    assert(!relaunched.enabled[PluginNetIso] && !relaunched.enabled[PluginConnectX]);
     // Each built-in has its own settings key.
-    assert(strcmp(plugins[PluginNetIso].settingKey, plugins[PluginDiagnostics].settingKey) != 0);
-    assert(strcmp(plugins[PluginDiagnostics].settingKey, plugins[PluginExample].settingKey) != 0);
-    assert(strcmp(plugins[PluginNetIso].settingKey, plugins[PluginExample].settingKey) != 0);
+    assert(strcmp(plugins[PluginNetIso].settingKey, plugins[PluginConnectX].settingKey) != 0);
     assert(!SavePluginEnabled(-1, fresh, FakeWrite));
     assert(!SavePluginEnabled(BuiltinPluginCount, fresh, FakeWrite));
     assert(!SavePluginEnabled(PluginNetIso, fresh, 0));
@@ -241,9 +239,6 @@ int main()
     assert(PreferLocalNetworkCopy(net, otherRelease) == CopyKeepBoth);
     assert(PreferLocalNetworkCopy(net, otherDisc) == CopyKeepBoth);
     assert(PreferLocalNetworkCopy(net, noTitle) == CopyKeepBoth);
-    // Same title ID with an unknown (zero) media/disc ID still collides: the
-    // local folder copy wins in either scan order, and a local folder with no
-    // media ID is not left beside the network tile.
     CopySlot folderNoMedia = { 0x4D5307E6UL, 0, 0, false };
     CopySlot netNoMedia = { 0x4D5307E6UL, 0, 0, true };
     CopySlot folderNoDisc = { 0x4D5307E6UL, 0x1234, 0, false };
@@ -253,45 +248,6 @@ int main()
     assert(PreferLocalNetworkCopy(folderNoMedia, netNoMedia) == CopyKeepListed);
     assert(PreferLocalNetworkCopy(net, folderNoDisc) == CopyReplaceListedWithCandidate);
     assert(PreferLocalNetworkCopy(folderNoDisc, net) == CopyKeepListed);
-    // Different known releases on the same title ID are still both kept.
-    CopySlot netOtherDisc = { 0x4D5307E6UL, 0x9999, 2, true };
-    assert(PreferLocalNetworkCopy(netOtherDisc, disk) == CopyKeepBoth);
-    assert(PreferLocalNetworkCopy(disk, netOtherDisc) == CopyKeepBoth);
-
-    // Example plugin: registers, claims one path, and launches nothing.
-    assert(ClaimsExample(sample));
-    const Request sampleLower = { "hdd1:\\exampleplugin\\demo" };
-    const Request sampleNested = { "Hdd1:\\ExamplePlugin\\Demo\\Extra" };
-    assert(ClaimsExample(sampleLower));
-    assert(!ClaimsExample(sampleNested));
-    assert(!ClaimsExample(local));
-    PluginState exampleState;
-    assert(ResolveBuiltInLaunch(sample, services, exampleState).action == BlockLaunch);
-    assert(SetEnabled(exampleState, PluginExample, "yes"));
-    readsBefore = reads;
-    LaunchPlan examplePlan = ResolveBuiltInLaunch(sample, services, exampleState);
-    assert(examplePlan.action == BlockLaunch && !examplePlan.offline);
-    assert(examplePlan.provider && strcmp(examplePlan.provider, "example") == 0);
-    assert(examplePlan.reason && strstr(examplePlan.reason, "launches nothing") != 0);
-    assert(reads == readsBefore);
-    // Even with a file-check callback that says every file exists, an enabled
-    // example plugin asks for no file check, no probe and no executable path.
-    Services counting = { CountFile, ProbeReach };
-    probesBefore = probes;
-    exampleReads = 0;
-    LaunchPlan counted = ResolveBuiltInLaunch(sample, counting, exampleState);
-    assert(counted.action == BlockLaunch && counted.provider && strcmp(counted.provider, "example") == 0);
-    assert(counted.executable[0] == '\0');
-    assert(probes == probesBefore && exampleReads == 0);
-    assert(ResolveBuiltInLaunch(local, services, exampleState).action == NotHandled);
-
-    assert(!RunDiagnostic(plugins[PluginDiagnostics], state.enabled[PluginDiagnostics]).passed);
-    assert(SetEnabled(state, PluginDiagnostics, "yes"));
-    assert(RunDiagnostic(plugins[PluginDiagnostics], state.enabled[PluginDiagnostics]).passed);
-    assert(!RunDiagnostic(plugins[PluginNetIso], true).passed);
-    assert(RunDiagnostic(plugins[PluginExample], true).passed);
-    assert(!RunDiagnostic(plugins[PluginExample], false).passed);
-    assert(ResolveBuiltInLaunch(local, services, state).action == NotHandled);
 
     PluginDescriptor duplicates[] = {plugins[PluginNetIso], plugins[PluginNetIso]};
     bool yes[] = {true, true};

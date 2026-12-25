@@ -1,144 +1,100 @@
 # ConnectX and NetISO — network providers
 
-This source adds a separate, disabled-by-default ConnectX provider in
-Settings > Plugins. It does not replace NetISO. Both switches and connection
+Omni360 has two separate, disabled-by-default network providers in Settings >
+Plugins. They are installed only from a user-added community catalog source;
+no bundled plugins or bundled catalog are shipped. Both switches and library
 settings are shared dashboard settings, not per-profile appearance settings.
 
 ## ConnectX (extracted Xbox 360 games)
 
-### What Omni owns now
+- Today Omni360 does not connect to the PC itself. A legally available
+  compatible ConnectX module mounts the SMB share as the **ConX:** drive, and
+  Omni360 only reads that folder. The default folder is `ConX:` or
+  `ConX:\Games`. Omni360 does not distribute, install, patch or load the
+  proprietary module, and does not write flash, NAND or `launch.ini`.
+- Put your own extracted disc folders on that share, for example
+  `ConX:\Games\Example\default.xex`. ISO files, GOD/STFS packages and original
+  Xbox executables are not handled by this provider.
+- Settings > Plugins > Network games (ConnectX): Install from source (stays
+  off), Enable, then configure:
+  - **Server**: private IPv4 or PC host name (for example `ErrorPC`).
+  - **Share**: one share name (for example `XboxGames`).
+  - **Folder**: `ConX:` or `ConX:\Games`.
+  - **Username**: share user name (for example `xbox`); saved in `settings.txt`.
+  - **Password**: session memory only; never written to `settings.txt`,
+    any credential file or logs. Setting it empty, Clear, Disable, Remove or
+    closing Omni wipes it.
+  - **Clear**: wipes the session password and removes the saved username.
+  - **Connect**: calls the marked native seam. It does not guess XDK APIs.
+- The share settings are saved in `settings.txt` as `connectx-server:`,
+  `connectx-share:`, `connectx-user:` and `connectx-library:`. A cached
+  background probe reports whether `ConX:` is readable; a reachable mount
+  triggers a library rescan. Choose a game in the normal library; the host
+  validates the folder, verifies its `default.xex` and launches via `ConX:`.
+- Native mounting is **not implemented**. `plugins/connectx/ConnectXMount.h`
+  is the single seam (`ConnectXConnect` / `ConnectXDisconnect`) and
+  `OMNI_CONNECTX_NATIVE_MOUNT_VERIFIED` is 0. The Connect button currently
+  shows that native mounting is unavailable and asks you to use an existing
+  mount. The questions needed to implement it are in
+  [XDK-QUESTIONS.md](XDK-QUESTIONS.md).
+- ConnectX often depends on obsolete SMB1. Do not expose SMB to the internet,
+  or weaken the security of a general-purpose PC just to test this. Use an
+  isolated, private, restricted read-only test share if a compatible setup
+  already exists.
+- The adapter and seam are tested on the host, but actual mounting, game
+  launch, streaming performance and disconnect behavior still need a real
+  Xbox and compatible driver. A slow SMB call during a scan or launch may
+  still block; the mount probe is independent of the dashboard draw loop.
 
-Enable Settings > Plugins > Network games (ConnectX). Its connection section
-then shows:
+### Native mount blocker (pass 16/17 evidence)
 
-- **PC address**: private IPv4 (`192.168.x.x`, `10.x.x.x`, `172.16-31.x.x`) or
-  a 1–15 character Windows computer name (stored upper case for SMB1 NetBIOS).
-- **Share name**: shared folder name, not a path.
-- **Username** and **Password**: optional fields. The password prompt always
-  starts empty and is shown only as `Saved (hidden)` or `Not set`.
-- **Edit / Clear credentials**; Clear removes only the saved username and
-  password, keeping server and share.
-- **Connect, Test, Disconnect** and **Last result / Details**.
-- Existing **Folder** row selects the ConX: scan root. It is separate from the
-  connection settings and keeps working for an already mounted share.
+The installed ConnectX module exposes 24 exports only (`CxGetVersion`,
+`NbtNetbios`, 22 `Smb*`, `SmbStartup` ordinal 23, `SmbWriteFile` ordinal 24).
+`SmbStartup` takes no arguments and only starts the redirector. The connection
+path is internal (`RdrWNetAddConnection3W`), and authentication uses host
+callback tables passed through `NbtNetbios` opcode 1; their ABI is undocumented
+and the FSD/Aurora host glue is not released. Config comes from the NAND-backed
+`XCONFIG_USER_SMB_CONFIG` setting with no password field. An ordinary title
+cannot load or configure the module (`XexLoadImage` from a title thread returns
+`0xC0000022`). The module speaks SMB1 only. Omni360 therefore fails closed with
+the explicit reason and never claims a mount.
 
-Server, share and username persist in `game:\settings.txt` under
-`connectx-server: `, `connectx-share: ` and `connectx-username: `. The password
-persists in a separate file `game:\connectx.cred`, XOR-obfuscated with a
-built-in key and a checksum. **This is obfuscation, not strong encryption**:
-anyone with file access to the console can recover it. It is kept out of
-settings.txt and logs, and is never displayed. Passwords are validated as
-printable ASCII up to 127 characters and cleared from memory after use.
+### Windows 11 shared folder (minimum compatible configuration)
 
-### What Connect, Test and Disconnect really do
+ConnectX needs SMB1. Windows 11 uses SMB2/3 by default, so these steps enable
+SMB1 only for an isolated private test LAN. Do not expose SMB to the internet.
+Use an account with a non-empty password; guest and blank-password logons are
+blocked by Windows 11 by default.
 
-- **Connect** validates the saved settings, then runs on the existing
-  ConnectX probe worker: it checks TCP port 445 on the PC, then checks whether
-  `ConX:` is readable. It reports **Connected** only if `ConX:` is actually
-  readable. If the PC answers but `ConX:` is not mounted, it reports **Error**
-  with the exact blocker message below. It never fakes a mount.
-- **Test** validates the settings and checks TCP 445 and `ConX:` readability
-  without changing Connected state.
-- **Disconnect** cancels a pending attempt and resets the state. Omni has not
-  mounted anything itself, so it does not delete or unmount a `ConX:` share
-  owned by another program.
-- All probes run on a worker; results for an old generation (after disconnect,
-  disable, or a second request) are discarded.
-
-### Native mount status: blocked (pass 16 evidence)
-
-The actual native mount is **not implemented** because the installed module
-does not expose a verified way to supply the settings from a title:
-
-- XDK 2.0.21256.3 `connectx.xex`/`connectx.dll` (official v2.0.21256.3) has 24
-  exports only: `CxGetVersion`, `NbtNetbios`, 22 `Smb*`, `SmbStartup`
-  (ordinal 23 / 0x17) and `SmbWriteFile` (ordinal 24). `SmbStartup` takes no
-  arguments and only initializes the redirector.
-- The connection path is internal: `RdrWNetAddConnection3W` (RVA `0xedf0`) is
-  not exported; `WNetAPIInit` (`0xecf0`) only initializes the WNet layer.
-- Server/share config is read from `ExGetXConfigSetting(3, 0x10, ...)`
-  (`XCONFIG_USER_SMB_CONFIG`): three tab-separated ASCII fields (defaults
-  `Xenon`, `Default0000`, third field empty). It is NAND/flash-backed and has
-  no password field or setter; writing it needs `ExSetXConfigSetting`, which
-  violates the no-NAND-write rule.
-- `NbtNetbios` opcode 1 stores two host callback tables from r5/r7 into
-  `.data` `0x980277bc`/`0x980277c0`; `SessionConnect` (`0x8710`) calls a
-  function pointer at table `r7+0x20`. The table ABI and host glue are
-  undocumented and are not present in the module or in publicly released
-  FSD/Aurora sources.
-- The supplied community `connectx.xex` is v2.0.20353.0 pre-patched with 14
-  bytes (`li r3,2` in XAM `NetDll_*` wrappers, caller TITLE → SYSAPP). It adds
-  no credential or config path. Proprietary module binaries are not in this
-  repository and cannot be bundled or generated by the build. The unpatched
-  v2.0.20353.0 base was not supplied, and title-level loading of this system
-  component remains unverified.
-
-A future pass needs at least one of: (a) the FSD/Aurora host glue source and
-its documented callback/config contract, (b) a documented ConnectX API that
-accepts server/share/username/password without NAND writes, or (c) an
-explicitly approved alternative design. Do not guess prototypes or addresses.
-
-### Requirements and limitations
-
-- The Xbox 360 ConnectX redirector is **SMB1 only** (NT LM 0.12 dialect, legacy
-  NTLM authentication). It does not support SMB2 or SMB3. Windows 11 disables
-  SMB1 by default. Do not expose SMB to the internet or enable SMB1 on a
-  general-purpose network.
-- A share mounted outside Omni (for example by a compatible existing setup)
-  still works through the Folder row. ConnectX does not read Aurora settings
-  or `launch.ini`; Omni's own settings are the only source.
-- Put extracted disc folders on the share, for example
-  `ConX:\Games\Example\default.xex`. ISO, GOD/STFS and original Xbox
-  executables are not handled by this provider.
-- Actual SMB mounting, game launch, streaming and disconnect behavior still
-  need a physical Xbox and compatible module. A slow SMB call during a scan
-  or launch may still block; the probe is independent of the dashboard draw
-  loop.
-
-## Windows 11 shared folder (minimum compatible configuration)
-
-Use an isolated Private-network test setup. SMB1 is required by the console;
-turn it off again when finished if the PC does not need it.
-
-1. Use a dedicated **local Windows account** for the console (e.g. `xboxshare`)
-   with a non-empty password. Windows 11 blocks blank-password network logons
-   and guest access by default.
-2. Create a folder, e.g. `D:\XboxShare`. Put the extracted game folders in it.
-   Right-click → Properties → Sharing → Advanced Sharing → Share this folder.
-   Set the share name (letters, digits, spaces, dot, underscore, hyphen; avoid
-   `\ / : * ? " < > |`, a trailing dot or space). Add `xboxshare` with Read
-   (use Read/Write only if saves are needed). Check the folder's Security tab
-   also grants `xboxshare` Read.
-3. In **Windows Settings → Network & internet**, set the network profile to
-   **Private**. In **Windows Defender Firewall**, allow **File and Printer
-   Sharing** on the Private profile, or add an inbound TCP 445 rule limited to
-   the Xbox's LAN address.
-4. Enable the optional feature **SMB 1.0/CIFS File Sharing Support** (Settings
-   → System → Optional features → More Windows features → SMB 1.0/CIFS File
-   Sharing Support; or as admin:
+1. Create a dedicated local Windows account for the console (for example
+   `xboxshare`) with a non-empty password.
+2. Create a folder such as `D:\XboxShare` and put extracted game folders in it
+   (for example `Example\default.xex`). Right-click → Properties → Sharing →
+   Advanced Sharing → Share this folder. Give it a share name with letters,
+   digits, spaces, dot, underscore or hyphen (no `\ / : * ? " < > |`, no
+   trailing dot or space). Grant `xboxshare` Read (Change only if saves must
+   write). Check the folder's Security tab also grants that account.
+3. Set the network profile to **Private**. Allow **File and Printer Sharing**
+   in Windows Firewall for the Private profile, or add an inbound TCP 445 rule
+   limited to the Xbox's LAN address.
+4. Enable optional feature **SMB 1.0/CIFS File Sharing Support** (Settings →
+   System → Optional features → More Windows features; or as administrator:
    `Enable-WindowsOptionalFeature -Online -FeatureName SMB1Protocol -All`).
-   Restart if Windows asks. Only the SMB1 server is needed by the console;
-   do not enable SMB1 client on machines that do not need it.
-5. Find the PC's IPv4 address (`ipconfig`): `192.168.x.x`, `10.x.x.x` or
-   `172.16-31.x.x`. Prefer an IP or DHCP reservation; the computer name must
-   be 15 characters or fewer.
-6. Optional PC sanity check: `Test-NetConnection <PC-IP> -Port 445` returns
-   `TcpTestSucceeded : True`. This does not prove SMB1 or ConnectX works.
-7. In Omni: Settings > Plugins > enable **ConnectX**, then fill PC address,
-   Share name, Username (`PCNAME\xboxshare` or `xboxshare`) and Password, save
-   each, and select **Test** then **Connect**. **Status will report Error with
-   the missing native API message**; `ConX:` will not appear in this build.
-8. After testing, disable SMB1 again unless you need it:
-   `Disable-WindowsOptionalFeature -Online -FeatureName SMB1Protocol`, and
-   stop/remove the test share or account.
+   Restart if Windows asks. Only the SMB1 server is needed by the console.
+5. Note the PC IPv4 address with `ipconfig` (private `192.168.x.x`,
+   `10.x.x.x` or `172.16-31.x.x`). A PC name must be 15 characters or fewer.
+   Optional PC check: `Test-NetConnection <PC-IP> -Port 445` succeeds.
+6. In Omni: enable ConnectX, enter Server, Share, Folder, Username and
+   Password, then Connect. Connect reports the explicit native-mount blocker
+   message; `ConX:` does not appear in this build.
+7. After testing, disable SMB1 with
+   `Disable-WindowsOptionalFeature -Online -FeatureName SMB1Protocol` unless
+   you need it, and remove the test share or account.
 
-Limitations: SMB2/SMB3 are not supported by the Xbox 360 redirector; enabling
-SMB1 reduces the PC's security and must stay on the private LAN only. Windows
-11 defaults (SMB2/3 only, guest auth blocked, blank passwords blocked) are
-incompatible, so the steps above are the minimum change; do not additionally
-disable firewalls, SMB signing or other protections. ConnectX cannot verify
-Windows 11 compatibility until a native mount path exists and is tested on the
-user's console.
+Limitations: SMB2/SMB3 are not supported by the Xbox 360 ConnectX redirector.
+Do not also disable firewalls, SMB signing or other protections. Windows 11
+compatibility remains unverified until a native mount path exists and is
+tested on the console.
 
 ## NetISO (existing manager/ISO launcher)
 
@@ -146,45 +102,52 @@ user's console.
   helper is under plugins/netiso/pc. Follow its README and the existing
   docs/dev/BADAVATAR-NETISO.md before testing. Do not modify the console's
   boot configuration just to try this dashboard.
-- The existing Hdd1:\NetISO layout uses one folder per title, containing
-  netiso.cfg and default.xex. The dashboard scans valid direct tiles only.
-- Settings > Plugins > Network games (NetISO): Install (stays off), Enable and
-  configure the PC's private IPv4 address, or leave it blank to preserve the
-  unconfigured launcher behavior. The port 4323 check only indicates TCP
-  reachability, not a successful mount or verified game compatibility.
+- The existing `Hdd1:\NetISO` layout uses one folder per title, containing
+  `netiso.cfg` and `default.xex`. The dashboard scans valid direct tiles only.
+- Settings > Plugins > Network games (NetISO): Install from source (stays
+  off), Enable and configure the PC's private IPv4 address, or leave it blank
+  to preserve the unconfigured launcher behavior. The port 4323 check only
+  indicates TCP reachability, not a successful mount or verified game
+  compatibility.
 - Changing the server ignores delayed replies for the previous address.
   Offline status is displayed dynamically rather than saved in game names.
   Both network providers are kept out of local storage/removal accounting,
   and a local duplicate keeps priority over a remote copy.
+- NetISO credentials: the PC bridge's optional Xbox FTP password and its
+  server session have their own handling under `plugins/netiso/pc`; Omni360
+  has no NetISO credential setting in `settings.txt` or any credential file.
 
 ## Host tests
 
-From the repo root, compile each host C++03 test with Visual Studio 2010
-`cl` (or g++ with `-std=c++03 -Wall -Wextra -pedantic -Werror`) and run it.
+From the repo root, build each C++03 host test using g++ or MSVC with warnings
+enabled and run the executable:
 
 - `plugins/tests/launch_provider_test.cpp`
 - `plugins/tests/plugin_host_test.cpp`
-- `plugins/tests/connectx_provider_test.cpp`
-- `plugins/tests/connectx_connection_test.cpp` (new pass 16: validation,
-  normalisation, UNC name, masking, state transitions, stale results,
-  disconnect/cancel, error text)
-- `plugins/tests/community_catalog_test.cpp` (link `src/cJSON.c`)
 - `plugins/tests/plugin_installer_test.cpp`
+- `plugins/tests/community_catalog_test.cpp` (also link `src/cJSON.c`)
+- `plugins/tests/connectx_provider_test.cpp`
+- `plugins/tests/connectx_config_test.cpp`
+- `plugins/tests/connectx_connection_test.cpp`
 - `plugins/tests/profile_look_test.cpp`
-- `python plugins/tests/catalog_contract_test.py`
 
-All seven C++ tests and the Python catalog test passed for this source change
-with VS2010 `cl /W4 /WX` on 2026-12-24. The NetISO PC self-test and bridge
-tests use no Xbox. None of these are console or SMB mount tests.
+Pass 16/17 note: `plugins/tests/catalog_contract_test.py` was removed by
+upstream fork commit `f1850d8` together with the bundled `catalog.json`, so no
+bundled catalog remains to check. `community_catalog_test.cpp` covers catalog
+parsing and installation state. Run the NetISO PC self-test
+(`python plugins/netiso/pc/OmniNetISO.py --self-test`) separately. These are
+not console tests.
 
 ## Before a release
 
 Build with the authorized Windows Xbox 360 XDK, in a separate test folder.
-Verify both providers independently and together, toggle persistence,
-ConnectX field/credential editing and clearing, Windows 11 sharing steps on a
-real LAN, no-driver and server-off behavior, recovery after reconnect, local
-duplicate preference, storage exclusion, and no automatic modification of
-launch.ini, NAND or existing drivers. Test on the user's actual softmod before
-declaring compatibility. The installer registers the bundled adapter only; it
-will not install or alter the ConnectX or NetISO drivers. See [catalog
-v1](../../plugins/catalog/README.md).
+Verify both providers independently and together, toggle persistence, source
+retry after a failed fetch, scan, valid and invalid games, no-driver and
+server-off behavior, recovery after reconnect, local duplicate preference,
+storage exclusion, ConnectX session password clearing and the honest
+"native mount unavailable" message, and no automatic modification of
+`launch.ini` or NAND. Test on the user's actual softmod before declaring
+compatibility. The prior downloadable preview does not contain these changes.
+
+See [catalog v1](../../plugins/catalog/README.md) for source links and the
+catalog format.

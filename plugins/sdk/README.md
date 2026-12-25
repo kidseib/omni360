@@ -2,15 +2,25 @@
 
 This is a compile-time, C++98, trusted source SDK, not a runtime plugin loader
 or ABI for third-party XEXs. See `PluginHost.h` and `LaunchProvider.h`.
+
+Omni360 ships no bundled plugins and no bundled plugin catalog. The compiled
+registry (`../PluginRegistry.h`) holds only the two built-in network providers,
+NetISO and ConnectX. Plugin offers come from user-added community catalog
+sources; see [catalog v1](../catalog/README.md). The old sample plugins are
+not compiled into Omni360.
+
 A plugin defines a `PluginDescriptor` with version, sizeof, unique id, display
-strings, unique settings key (including `": "`), default enable state, optional
-paired claims/provider functions, optional synchronous diagnostic callback, and
-an explicit network identity. Register it in `../PluginRegistry.h` and add to
-`BuiltinPlugin`. Metadata drives Settings > Plugins. Plugins are initially available but not installed. Install registers the bundled
-provider (off); Enable is separate. The single lifecycle value in settings.txt
-is `not-installed`, `off` or `yes`, reloaded by `LoadPluginSettings` and written
-through `ApplyPluginAction`. Existing explicit yes/on/1 and off settings migrate
-without changing the user's choices. See [catalog v1](../catalog/README.md).
+strings, unique settings key (including `": "`), default enable state (off),
+optional paired claims/provider functions, optional synchronous diagnostic
+callback, and an explicit network identity. Register it in
+`../PluginRegistry.h` and add to `BuiltinPlugin`. Metadata drives Settings >
+Plugins. Installation from a source registers the compiled provider (off);
+Enable is separate. Lifecycle values in `settings.txt` are `not-installed`,
+`off`, `yes`, `community-off` or `community-on`, reloaded by
+`LoadPluginSettings` and written through `ApplyPluginAction`. A newer catalog
+offer gives the installed row an **Update** action; it records the offered
+version in `plugin-<id>-version: ` and never downloads code. Existing explicit
+`yes`/`on`/`1` and `off` settings migrate without changing the user's choices.
 
 ## Launch provider contract (v2)
 
@@ -25,7 +35,7 @@ without changing the user's choices. See [catalog v1](../catalog/README.md).
   and the callback returns false, the host returns `BlockLaunch` with
   `offline = true` and a plain offline message before any local file read. The
   callback may be NULL for hosts without a probe; the Xbox host requires a
-  readable ConX: mount for ConnectX and treats an unconfigured NetISO address
+  readable `ConX:` mount for ConnectX and treats an unconfigured NetISO address
   as unknown.
 - Block on conflicts or incompatible providers; fall through only when
   unclaimed. The host owns `default.xex` construction and launch; providers
@@ -39,25 +49,17 @@ without changing the user's choices. See [catalog v1](../catalog/README.md).
 - Diagnostic results contain a bool and static message and run only when the
   plugin is enabled.
 
-See `../example/ExamplePlugin.h` and `../example/README.md` for a minimal plugin
-and the three-step add procedure; `../netiso/NetIsoLaunchProvider.h` for the
-launcher adapter; `../connectx/ConnectXLaunchProvider.h` for the extracted
-folder adapter; `../diagnostics/DiagnosticsPlugin.h` for a read-only
-diagnostic. Do not load native binaries from untrusted manifests. Native code
-must be reviewed and rebuilt with the authorized Xbox 360 toolchain. The
-console UI is in `Omni360.xex` release `v0.43.0-plugin-preview.2`, built from
-fork `master` `6e7770e` on 2026-12-24; Josh confirms that build starts on Xbox and the NetISO toggle works. The
-earlier pass 7 build (`v0.41.0-plugin-preview.1`, commit `14b2b53`) started on
-Josh's Xbox 360 on 2026-12-24 and Settings > Plugins showed the "Network games
-(NetISO)" toggle, which can be switched on and off. The rest of the console
-test list is NOT TESTED.
+See `../netiso/NetIsoLaunchProvider.h` for the launcher adapter;
+`../connectx/ConnectXLaunchProvider.h` for the extracted folder adapter;
+`../connectx/ConnectXConfig.h` for ConnectX settings validation; and
+`../connectx/ConnectXMount.h` for the marked native mount seam (not
+implemented until the verified interface answers `docs/dev/XDK-QUESTIONS.md`).
+Do not load native binaries from untrusted manifests. Native code must be
+reviewed and rebuilt with the authorized Xbox 360 toolchain. The console UI is
+in `Omni360.xex`; the latest hardware-confirmed build is
+`v0.43.0-plugin-preview.2`, which started on Josh's Xbox 360 and showed a
+working NetISO toggle. Builds after that are host-tested only.
 
-For the separate network setup and console acceptance checks, see
-[`docs/dev/CONNECTX-NETISO.md`](../../docs/dev/CONNECTX-NETISO.md).
-
-
-The community source preview supports user-added public raw GitHub catalogs.
-Only exact known provider IDs and bundled versions may be registered. See
-[community source setup](../catalog/README.md). The official source is unset;
-no executable package or driver is downloaded. Source-origin installations
-use community-off/community-on and are gated by the opt-in.
+For network setup and console acceptance checks, see
+[`docs/dev/CONNECTX-NETISO.md`](../../docs/dev/CONNECTX-NETISO.md) and the
+[hardware checklist](../../docs/dev/TEST-ON-XBOX.md).
