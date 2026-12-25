@@ -1,8 +1,13 @@
 ## Pass 19 candidate — OmniConnectXHost boot host client and ConnX: mount (physical Xbox tests still required)
 
 Status: source built after pass 19. Version string: `0.44.0-plugin-preview.8`.
-Candidate build info and SHA-256 are filled in after the build (see the preview.8 block at
-the end of this pass section).
+Candidate: `Omni360.xex`, 22,466,560 bytes, SHA256
+`C42D78C4B67A695A4B40A8B600D0834857695BFBB23B6CA05D9204DE01437913`, built
+on 2026-12-24 (UTC 2026-12-25) with VS2010 Ultimate + XDK 2.0.21256.3 from
+source commit `9b65a95` on `master`; `BUILD-INFO.txt` matches that commit and
+the build log has 0 errors, 0 warnings. Final docs commit follows it (docs
+only). Host XEX copied to the Desktop kit: 32768 bytes, SHA256
+`8385d238f5e910747ac8e48d2d0647c5cdf2cb3196fa5d08b21f77a352b67e5b`.
 
 What changed since preview.7:
 - New source/docs folder `native/omni-connectx-host/` (no XEX, no module binary, no build
