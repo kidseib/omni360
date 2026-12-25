@@ -352,8 +352,7 @@ static void Visit(FolderScan &scan, const char *dir, int depth)
     {
         if (!(found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
         {
-            if (!connectX && !netIso)
-                OtherXexNote(here, found);
+            OtherXexNote(here, found);
             if (files++ == 0)
             {
                 _snprintf(firstFile, sizeof(firstFile), "%s", found.cFileName);
@@ -385,7 +384,7 @@ static void Visit(FolderScan &scan, const char *dir, int depth)
     // big library (issue #20: 355 of them). Read as a Content folder is. At
     // the top they're the library folder's own Content tree, which the
     // package scan has read already.
-    if (!connectX && !netIso && titleFolders && depth > 0 && scan.count < scan.max)
+    if (titleFolders && depth > 0 && scan.count < scan.max)
     {
         g_nestedPrint = scan.print;
         int packages = EnumerateInstalledGames(dir, scan.out + scan.count, scan.max - scan.count,
@@ -419,7 +418,7 @@ static void Visit(FolderScan &scan, const char *dir, int depth)
     // No default.xex, but a .xex of its own name - or the only one there,
     // or the largest of several - and nothing found under it: a port,
     // SM64.xex beside its files (#124), or a dev build (#146).
-    if (!connectX && !netIso && scan.count == countBefore && scan.count < scan.max)
+    if (scan.count == countBefore && scan.count < scan.max)
     {
         const char *file = OtherXexPick(here, depth > 0);
         if (file != NULL)

@@ -596,7 +596,6 @@
     <ClCompile Include="src\FolderGames.cpp" />
     <ClCompile Include="src\ScanProgress.cpp" />
     <ClCompile Include="src\Launch.cpp" />
-    <ClCompile Include="plugins\connectx\ConnectXHostClient.cpp" />
     <ClCompile Include="src\Trainers.cpp" />
     <ClCompile Include="src\LibraryCache.cpp" />
     <ClCompile Include="src\Recents.cpp" />
